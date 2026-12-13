@@ -441,12 +441,15 @@ describe("public COA layout regressions", () => {
     assert.deepEqual(parsed.cannabinoids.cbd, { value: 2.5, unit: "mg/g", raw: "2.5 mg/g" });
   });
 
-  it("reads the MCR reported total after the equation", () => {
+  it("reads the MCR sample name and the reported total after the equation", () => {
     const parsed = parseCoaText([
       "Example Certificate of Analysis mcrlabs.com",
+      "Sample ID # Sample Name Matrix Sample Type Date Received",
+      "S25-00100 Example Citrus - 2.0g (T) Concentrate Adult Use 1/2/2025",
       "\u03949-THC \u03949-Tetrahydrocannabinol 1.42% 14.2 0.01% 0.02%",
       "Total THC = THC + (THCA * 0.877) 20.1% 201 N/A N/A",
     ].join("\n"));
+    assert.equal(parsed.productName, "Example Citrus - 2.0g (T)");
     assert.equal(parsed.cannabinoids.thc?.value, 1.42);
     assert.equal(parsed.cannabinoids.totalThc?.value, 20.1);
   });

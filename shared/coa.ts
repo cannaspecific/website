@@ -320,7 +320,12 @@ function otherLabProfile(text: string): LabLayout | null {
     return { labName: "Anresco Laboratories", batchId: field(/^Lot #: (\S+)/im), testDate: date(/\bDate Reported: ([^\n]+)/i) };
   }
   if (/\bmcrlabs\.com\b/i.test(text)) {
-    return { labName: "MCR Labs", batchId: field(/\b(MCR-[\w-]+) Rev\./i), testDate: date(/\bCannabinoid Profile \[[^\]]+\][^\n]*?Test Date: ([^\n]+)/i) };
+    return {
+      labName: "MCR Labs",
+      productName: field(/^\s*Sample ID\s*#\s+Sample Name\s+Matrix\s+Sample Type\s+Date Received[^\S\n]*\n[ \t]*S\d+-\d+[ \t]+([^\n]+?)[ \t]+(?:Flower|Concentrate|Edible|Pre-Roll|Topical|Tincture)[ \t]+(?:Adult Use|Medical)[ \t]+\d{1,2}\/\d{1,2}\/\d{2,4}[ \t]*$/im),
+      batchId: field(/\b(MCR-[\w-]+) Rev\./i),
+      testDate: date(/\bCannabinoid Profile \[[^\]]+\][^\n]*?Test Date: ([^\n]+)/i),
+    };
   }
   return null;
 }
