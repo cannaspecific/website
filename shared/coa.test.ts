@@ -361,3 +361,130 @@ describe("Method Testing table profile", () => {
     assert.ok(csv.includes('"Synthetic Flower","","","TEST-BATCH","","0.16796"'));
   });
 });
+
+describe("lab-specific result columns", () => {
+  it("keeps the Modern Canna safety summary separate from detailed tests", () => {
+    const parsed = parseCoaText([
+      "Modern Canna",
+      "Potency Summary (As Received) Terpenes Summary (Top Ten)",
+      "Analyte % mg Analyte %",
+      "delta 9-THC 73.8 369 d-Limonene 0.81",
+      "THCa <LOQ <LOQ",
+      "Analysis Summary",
+      "Residual Solvents Not Tested Water Activity PASS",
+      "Heavy Metals PASS Microbials PASS",
+      "Potency by HPLC",
+      "Total THC 73.8 100 0.1 0.9",
+      "Residual Solvents by GC/MS-HS",
+      "Example analyte ND PASS",
+    ].join("\n"));
+    assert.equal(parsed.cannabinoids.thc?.value, 73.8);
+    assert.equal(parsed.cannabinoids.thca?.raw, "<LOQ");
+    assert.equal(parsed.terpenes.find(({ name }) => name === "Limonene")?.measure.value, 0.81);
+    assert.equal(parsed.safety.residual_solvents, "not_tested");
+    assert.equal(parsed.safety.heavy_metals, "pass");
+  });
+
+  it("takes Green Analytics results from the percent column and retains reporting-limit markers", () => {
+    const parsed = parseCoaText([
+      "Green Analytics West Virginia",
+      "METRC ID: SAMPLE-123",
+      "THC 0.1 68.23 682.3",
+      "THCa 0.1 < MRL < MRL",
+      "Alpha-Humulene 0.05 0.25 2.5 Heavy Metals Microbials",
+      "Alpha-Pinene 0.01 < MRL < MRL",
+      "PASS NOT TESTED",
+      "Water Activity Solvents",
+      "Not Tested PASS",
+    ].join("\n"));
+    assert.equal(parsed.cannabinoids.thc?.value, 68.23);
+    assert.equal(parsed.cannabinoids.thca?.raw, "< MRL");
+    assert.equal(parsed.terpenes.find(({ name }) => name === "alpha-Humulene")?.measure.value, 0.25);
+    assert.equal(parsed.safety.heavy_metals, "pass");
+    assert.equal(parsed.safety.microbials, "not_tested");
+  });
+
+  it("takes US Cannalytics percent results instead of container milligrams", () => {
+    const parsed = parseCoaText([
+      "uscannalytics.com Regulatory Compliance Testing",
+      "THCa 0.05 19.5 681",
+      "Δ 9-THC 0.05 1.12 39.2",
+      "Total THC 18.2 637",
+      "β -Myrcene 0.007 0.623 6.23",
+    ].join("\n"));
+    assert.equal(parsed.cannabinoids.thc?.value, 1.12);
+    assert.equal(parsed.cannabinoids.thca?.value, 19.5);
+    assert.equal(parsed.cannabinoids.totalThc?.value, 18.2);
+    assert.equal(parsed.terpenes.find(({ name }) => name === "beta-Myrcene")?.measure.value, 0.623);
+  });
+
+  it("separates ACS potency and adjacent summary cells", () => {
+    const parsed = parseCoaText([
+      "acslab.com Completion Date: 2026-11-03",
+      "THCA-A 120 3.21E-5 0.012 250.0 25.0",
+      "Delta-9 THC 12.0 1.31E-5 0.012 13.1 1.31 0.842%",
+    ].join("\n"));
+    assert.equal(parsed.cannabinoids.thc?.value, 1.31);
+    assert.equal(parsed.cannabinoids.thca?.unit, "%");
+  });
+});
+
+describe("public COA layout regressions", () => {
+  it("requires the Botanacor result cells and preserves ND", () => {
+    const parsed = parseCoaText([
+      "Certificate of Analysis https://results.botanacor.com/example",
+      "Delta 8-Tetrahydrocannabinol (Delta 8-THC) 1.11 2.22 ND ND",
+      "Delta 9-Tetrahydrocannabinol (Delta 9-THC) 2.33 4.55 ND ND",
+      "Cannabidiol (CBD) 2.11 4.22 25 2.5",
+    ].join("\n"));
+    assert.equal(parsed.cannabinoids.thc?.raw, "ND");
+    assert.deepEqual(parsed.cannabinoids.cbd, { value: 2.5, unit: "mg/g", raw: "2.5 mg/g" });
+  });
+
+  it("reads the MCR reported total after the equation", () => {
+    const parsed = parseCoaText([
+      "Example Certificate of Analysis mcrlabs.com",
+      "\u03949-THC \u03949-Tetrahydrocannabinol 1.42% 14.2 0.01% 0.02%",
+      "Total THC = THC + (THCA * 0.877) 20.1% 201 N/A N/A",
+    ].join("\n"));
+    assert.equal(parsed.cannabinoids.thc?.value, 1.42);
+    assert.equal(parsed.cannabinoids.totalThc?.value, 20.1);
+  });
+
+  it("does not read the Anresco action limit as an analyte result", () => {
+    const parsed = parseCoaText([
+      "Example Certificate of Analysis anresco.com",
+      "\u0394 9 THC 1 4 ND ND ND - -",
+      "Total THC - - ND ND ND 12 Pass",
+    ].join("\n"));
+    assert.equal(parsed.cannabinoids.totalThc?.raw, "ND");
+    assert.equal(parsed.safety.pesticides, null);
+  });
+
+  it("maps Kaycha's result values to the matching cannabinoid headers", () => {
+    const parsed = parseCoaText([
+      "Kaycha Labs",
+      "Total THC Total CBD Total Cannabinoids",
+      "21.4% <LOQ 24.8%",
+      "CBD CBDA D8-THC D9-THC THCA",
+      "% ND ND ND 1.5 22.7",
+      "mg/g ND ND ND 15 227",
+      "BETA-MYRCENE 0.01 TESTED 1.23 0.123",
+    ].join("\n"));
+    assert.equal(parsed.cannabinoids.thc?.value, 1.5);
+    assert.equal(parsed.cannabinoids.thca?.value, 22.7);
+    assert.equal(parsed.terpenes[0]?.measure.value, 0.123);
+  });
+
+  it("reads Infinite Chemical's percent column instead of mg per unit", () => {
+    const parsed = parseCoaText([
+      "Certificate of Analysis infinitecal.com",
+      "\u0394 9-THC 0.11 0.07 0.25 2.5 12.5",
+      "\u03b2 -Myrcene 0.01 0.005 0.014 0.14",
+      "Pesticides Example Method 01/01/2025 Pass",
+    ].join("\n"));
+    assert.equal(parsed.cannabinoids.thc?.value, 0.25);
+    assert.equal(parsed.terpenes[0]?.measure.value, 0.014);
+    assert.equal(parsed.safety.pesticides, "pass");
+  });
+});
