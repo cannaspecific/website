@@ -13,6 +13,7 @@ import {
   parseCoaText,
   parsedCoaSchema,
   trackerToCsv,
+  type MeasureUnit,
   type CoaLibraryRecord,
   type Comparison,
   type ParsedCoa,
@@ -33,6 +34,15 @@ const AGE_KEY = "cs_coa_age";
 const LIBRARY_KEY = "cs_coa_library";
 
 type Upload = { name: string; status: string };
+
+function potencySortValue(parsed: ParsedCoa, key: "thc" | "cbd") {
+  const report = key === "thc" ? parsed.cannabinoids.totalThc : parsed.cannabinoids.totalCbd;
+  const check = parsed.totals[key];
+  const value = report?.value ?? check.computed;
+  const unit: MeasureUnit | null = report?.unit ?? check.unit;
+  if (value == null || unit == null || unit === "unknown") return null;
+  return unit === "%" ? { value: value * 10, unit: "mg/g" } : { value, unit };
+}
 
 function missingFields(parsed: ParsedCoa): string[] {
   const missing = [];
@@ -484,6 +494,7 @@ function Workspace(props: {
     const missing = missingFields(parsed);
     return {
       record,
+      potency: [potencySortValue(parsed, "thc"), potencySortValue(parsed, "cbd")],
       values: [
         coaRecordLabel(parsed), parsed.labName, parsed.batchId, parsed.testDate,
         total("thc"), total("cbd"),
@@ -491,8 +502,17 @@ function Workspace(props: {
         String(parsed.flags.length), missing.length ? `Missing: ${missing.join(", ")}` : "All key fields found",
       ],
     };
-  }).sort((a, b) => (sort.descending ? -1 : 1) *
-    (a.values[sort.column] ?? "").localeCompare(b.values[sort.column] ?? "", undefined, { numeric: true }));
+  }).sort((a, b) => {
+    const direction = sort.descending ? -1 : 1;
+    if (sort.column === 4 || sort.column === 5) {
+      const left = a.potency[sort.column - 4];
+      const right = b.potency[sort.column - 4];
+      if (!left || !right) return Number(!left) - Number(!right);
+      return left.unit.localeCompare(right.unit) || direction * (left.value - right.value);
+    }
+    return direction *
+      (a.values[sort.column] ?? "").localeCompare(b.values[sort.column] ?? "", undefined, { numeric: true });
+  });
   const finished = props.uploads.filter(({ status }) => status !== "Queued" && status !== "Reading?").length;
   const readCount = props.uploads.filter(({ status }) => status === "Read OK" || status.startsWith("Partially read")).length;
   return (
