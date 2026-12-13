@@ -428,3 +428,63 @@ describe("lab-specific result columns", () => {
     assert.equal(parsed.cannabinoids.thca?.unit, "%");
   });
 });
+
+describe("public COA layout regressions", () => {
+  it("requires the Botanacor result cells and preserves ND", () => {
+    const parsed = parseCoaText([
+      "Certificate of Analysis https://results.botanacor.com/example",
+      "Delta 8-Tetrahydrocannabinol (Delta 8-THC) 1.11 2.22 ND ND",
+      "Delta 9-Tetrahydrocannabinol (Delta 9-THC) 2.33 4.55 ND ND",
+      "Cannabidiol (CBD) 2.11 4.22 25 2.5",
+    ].join("\n"));
+    assert.equal(parsed.cannabinoids.thc?.raw, "ND");
+    assert.deepEqual(parsed.cannabinoids.cbd, { value: 2.5, unit: "mg/g", raw: "2.5 mg/g" });
+  });
+
+  it("reads the MCR reported total after the equation", () => {
+    const parsed = parseCoaText([
+      "Example Certificate of Analysis mcrlabs.com",
+      "\u03949-THC \u03949-Tetrahydrocannabinol 1.42% 14.2 0.01% 0.02%",
+      "Total THC = THC + (THCA * 0.877) 20.1% 201 N/A N/A",
+    ].join("\n"));
+    assert.equal(parsed.cannabinoids.thc?.value, 1.42);
+    assert.equal(parsed.cannabinoids.totalThc?.value, 20.1);
+  });
+
+  it("does not read the Anresco action limit as an analyte result", () => {
+    const parsed = parseCoaText([
+      "Example Certificate of Analysis anresco.com",
+      "\u0394 9 THC 1 4 ND ND ND - -",
+      "Total THC - - ND ND ND 12 Pass",
+    ].join("\n"));
+    assert.equal(parsed.cannabinoids.totalThc?.raw, "ND");
+    assert.equal(parsed.safety.pesticides, null);
+  });
+
+  it("maps Kaycha's result values to the matching cannabinoid headers", () => {
+    const parsed = parseCoaText([
+      "Kaycha Labs",
+      "Total THC Total CBD Total Cannabinoids",
+      "21.4% <LOQ 24.8%",
+      "CBD CBDA D8-THC D9-THC THCA",
+      "% ND ND ND 1.5 22.7",
+      "mg/g ND ND ND 15 227",
+      "BETA-MYRCENE 0.01 TESTED 1.23 0.123",
+    ].join("\n"));
+    assert.equal(parsed.cannabinoids.thc?.value, 1.5);
+    assert.equal(parsed.cannabinoids.thca?.value, 22.7);
+    assert.equal(parsed.terpenes[0]?.measure.value, 0.123);
+  });
+
+  it("reads Infinite Chemical's percent column instead of mg per unit", () => {
+    const parsed = parseCoaText([
+      "Certificate of Analysis infinitecal.com",
+      "\u0394 9-THC 0.11 0.07 0.25 2.5 12.5",
+      "\u03b2 -Myrcene 0.01 0.005 0.014 0.14",
+      "Pesticides Example Method 01/01/2025 Pass",
+    ].join("\n"));
+    assert.equal(parsed.cannabinoids.thc?.value, 0.25);
+    assert.equal(parsed.terpenes[0]?.measure.value, 0.014);
+    assert.equal(parsed.safety.pesticides, "pass");
+  });
+});

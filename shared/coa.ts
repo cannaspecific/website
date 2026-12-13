@@ -310,6 +310,18 @@ function otherLabProfile(text: string): LabLayout | null {
       testDate: date(/\bCompleted:[ \t]*([^\n]+)/i),
     };
   }
+  if (/^Kaycha Labs$/im.test(text)) {
+    return { labName: "Kaycha Labs", batchId: field(/^Batch #:? (\S+)/im) ?? field(/^Metrc # (\S+)/im),
+      testDate: parseDateToken((field(/\bCompleted: (\d{2}\/\d{2}\/\d{2})\b/i) ?? "").replace(/\/(\d{2})$/, "/20$1")) };
+  }
+  if (/\bresults\.botanacor\.com\b/i.test(text)) return { labName: "Botanacor Laboratories" };
+  if (/\bin(?:fi)?nitecal\.com\b/i.test(text)) return { labName: "Infinite Chemical Analysis Labs" };
+  if (/\banresco\.com\b/i.test(text)) {
+    return { labName: "Anresco Laboratories", batchId: field(/^Lot #: (\S+)/im), testDate: date(/\bDate Reported: ([^\n]+)/i) };
+  }
+  if (/\bmcrlabs\.com\b/i.test(text)) {
+    return { labName: "MCR Labs", batchId: field(/\b(MCR-[\w-]+) Rev\./i), testDate: date(/\bCannabinoid Profile \[[^\]]+\][^\n]*?Test Date: ([^\n]+)/i) };
+  }
   return null;
 }
 
@@ -348,6 +360,28 @@ function readLabResults(text: string, lab: string) {
     }
   }
   const variants: Record<string, { potency: string; terpenes: string; embedded?: boolean }> = {
+    "Kaycha Labs": {
+      potency: "",
+      terpenes: "",
+      embedded: true,
+    },
+    "Botanacor Laboratories": {
+      potency: "",
+      terpenes: "",
+    },
+    "Anresco Laboratories": {
+      potency: `(?:${LAB_NUMBER}|-) +(?:${LAB_NUMBER}|-) +${LAB_RESULT} +${LAB_RESULT} +(${LAB_RESULT}) +(?:-|${LAB_NUMBER})`,
+      terpenes: "",
+    },
+    "Infinite Chemical Analysis Labs": {
+      potency: `${LAB_NUMBER} +${LAB_NUMBER} +(${LAB_RESULT}) +(?:< *1|${LAB_RESULT})`,
+      terpenes: `${LAB_NUMBER} +${LAB_NUMBER} +(${LAB_RESULT}) +${LAB_RESULT}`,
+      embedded: true,
+    },
+    "MCR Labs": {
+      potency: `(?:delta *9[- ]+)?[a-z][a-z -]*? +(${LAB_RESULT})%? +(?:${LAB_RESULT})%?`,
+      terpenes: `(${LAB_RESULT}) +${LAB_RESULT} +${LAB_NUMBER} +${LAB_NUMBER} +${LAB_NUMBER} +${LAB_NUMBER}`,
+    },
     "Method Testing Laboratories": {
       potency: `${LAB_NUMBER} +${LAB_RESULT} +(${LAB_RESULT})`,
       terpenes: `${LAB_RESULT} +(${LAB_RESULT})`,
@@ -396,10 +430,24 @@ function readLabResults(text: string, lab: string) {
     : [];
   const potencyRows = modernSummary < 0 ? lines : lines.slice(0, modernSummary);
 
+  const kaychaResults = lab === "Kaycha Labs" ? readKaychaPotency(lines) : null;
   for (const key of CANNABINOID_KEYS) {
     const label = LAB_CANNABINOIDS[key];
     const total = key === "totalThc" || key === "totalCbd";
-    if (total && lab === "Method Testing Laboratories") {
+    if (kaychaResults) {
+      cannabinoids[key] = kaychaResults[key];
+    } else if (lab === "Botanacor Laboratories") {
+      const parenthetical = key === "thca" ? "THCA-A" : key === "thc" ? "Delta 9-THC" : label;
+      const row = total ? `Total Potential ${key === "totalThc" ? "THC" : "CBD"}\\*{0,2}` : `[^()]+ \\((?:${parenthetical})\\)`;
+      const cells = total ? `${LAB_RESULT} +(${LAB_RESULT})` : `${LAB_NUMBER} +${LAB_NUMBER} +${LAB_RESULT} +(${LAB_RESULT})`;
+      const result = readRow(row, cells, lines);
+      if (result) cannabinoids[key] = { ...result, unit: "mg/g", raw: result.raw.replace(/%$/, " mg/g") };
+    } else if (lab === "MCR Labs" && total) {
+      cannabinoids[key] = readRow(label + String.raw` += +[^()]+\([^)]*\)`, `(${LAB_RESULT})%? +(?:N/A|${LAB_RESULT})`, lines);
+    } else if (lab === "Anresco Laboratories") {
+      const analyte = key === "thc" ? "delta *9[- ]+THC" : label;
+      cannabinoids[key] = readRow(analyte + String.raw`\*?`, format.potency, lines);
+    } else if (total && lab === "Method Testing Laboratories") {
       const heading = lines.findIndex((line) => /^Total THC:? +Total CBD:? +Total Cannabinoids:?$/i.test(line));
       const figures = lines[heading + 1]?.match(new RegExp(`^(${LAB_RESULT}) *% +(${LAB_RESULT}) *% +${LAB_RESULT} *%`, "i"));
       if (heading >= 0 && figures) cannabinoids[key] = percentResult(figures[key === "totalThc" ? 1 : 2]);
@@ -436,14 +484,21 @@ function readLabResults(text: string, lab: string) {
         if (row >= 0 && splitResult) cannabinoids[key] ??= percentResult(splitResult);
       }
     } else {
-      cannabinoids[key] = readRow(label, format.potency, potencyRows);
+      cannabinoids[key] = readRow(label, format.potency, potencyRows, lab === "Infinite Chemical Analysis Labs" && key !== "thc" && key !== "thca");
     }
   }
   const terpeneRows = lab === "Modern Canna" ? potencyRows : lines;
   for (const {name, pattern} of TERPENE_SPECS) {
     if (name === "Pinene") continue;
     const label = name === "beta-Caryophyllene" ? `(?:[et]-|trans[- ]+)?(?:${pattern.source})` : pattern.source;
-    const measure = readRow(label, format.terpenes, terpeneRows, format.embedded);
+    let measure: Measure | undefined;
+    if (lab === "Kaycha Labs") {
+      const tested = "(?:tested|pass(?:ed)?|fail(?:ed)?)";
+      measure = readRow(label, `${LAB_NUMBER} +${LAB_NUMBER} +${tested} +(${LAB_RESULT}) +${LAB_RESULT}`, lines, true)
+        ?? readRow(label, `${LAB_NUMBER} +(?:${tested} +)?${LAB_RESULT} +(${LAB_RESULT})`, lines, true);
+    } else if (format.terpenes) {
+      measure = readRow(label, format.terpenes, terpeneRows, format.embedded);
+    }
     if (measure) terpenes.push({ name, measure });
   }
   return {
@@ -451,6 +506,30 @@ function readLabResults(text: string, lab: string) {
     terpenes: terpenes.sort((a, b) => b.measure.value - a.measure.value).slice(0, 20),
     safety: readLabSafety(lines, lab),
   };
+}
+
+function readKaychaPotency(lines: string[]): Partial<Record<CannabinoidKey, Measure>> {
+  const results: Partial<Record<CannabinoidKey, Measure>> = {};
+  const index = lines.findIndex((line, position) => /^% [^%]+$/.test(line) && /^mg\/g /i.test(lines[position + 1] ?? ""));
+  if (index < 1) return results;
+  const labels = lines[index - 1].split(" ");
+  const cells = lines[index].slice(2).match(new RegExp(LAB_RESULT, "gi"));
+  if (labels.length !== cells?.length) return results;
+  for (const key of CANNABINOID_KEYS) {
+    const label = new RegExp(`^(?:${LAB_CANNABINOIDS[key]})$`, "i");
+    const cell = cells[labels.findIndex((name) => label.test(name))];
+    if (cell) results[key] = percentResult(cell);
+  }
+  const heading = lines.findIndex((line) => /^Total THC Total CBD(?: Total Cannabinoids| Q\d+)?$/i.test(line));
+  if (heading >= 0 && heading < index) {
+    const row = lines.slice(heading + 1, index).find((line) => /^\d.*%/.test(line));
+    const totals = row?.match(new RegExp(`^(${LAB_RESULT}) *% +(${LAB_RESULT})%?(?= |$)`, "i"));
+    if (totals) {
+      results.totalThc = percentResult(totals[1]);
+      results.totalCbd = percentResult(totals[2]);
+    }
+  }
+  return results;
 }
 
 function readLabSafety(lines: string[], lab: string): ParsedCoa["safety"] {
@@ -471,6 +550,31 @@ function readLabSafety(lines: string[], lab: string): ParsedCoa["safety"] {
     const pairs = new RegExp(`\\b(${LAB_PANEL}) +(${LAB_STATUS})(?= |$)`, "gi");
     for (const line of heading >= 0 ? lines.slice(heading + 1, end < 0 ? undefined : end) : []) {
       for (const [, panel, status] of Array.from(line.matchAll(pairs))) set(panel, status);
+    }
+  } else if (lab === "Kaycha Labs") {
+    const index = lines.findIndex((line) => /^Pesticides? Heavy Metals Microbials? Mycotoxins\b/i.test(line));
+    const summaryStatuses = new RegExp(`^(${LAB_STATUS}) +(${LAB_STATUS}) +(${LAB_STATUS}) +(${LAB_STATUS})(?: +(${LAB_STATUS}))?`, "i");
+    const statuses = index >= 0 ? summaryStatuses.exec(lines[index + 1] ?? "") : null;
+    if (statuses) {
+      ["pesticides", "heavy metals", "microbials", "mycotoxins"].forEach((panel, position) => set(panel, statuses[position + 1]));
+      if (statuses[5] && /Mycotoxins Solvents\b/i.test(lines[index])) set("residual solvents", statuses[5]);
+    }
+  } else if (lab === "Infinite Chemical Analysis Labs" || lab === "MCR Labs") {
+    const panels = lab === "MCR Labs" ? [
+      [/^Pesticides Screen PS /i, "pesticides"],
+      [/^Heavy Metals Screen HM /i, "heavy metals"],
+      [/^Microbiological Screen MB /i, "microbials"],
+      [/^Mycotoxins Screen MY /i, "mycotoxins"],
+      [/^RS TM-\S+ Residual solvents /i, "residual solvents"],
+    ] as const : SAFETY_PANELS.map((key) => [new RegExp(`^${SAFETY_LABELS[key]} `, "i"), SAFETY_LABELS[key]] as const);
+    const ending = new RegExp(` (${LAB_STATUS})$`, "i");
+    for (const [prefix, panel] of panels) {
+      for (const line of lines) {
+        if (prefix.test(line)) {
+          const status = ending.exec(line)?.[1];
+          if (status) set(panel, status);
+        }
+      }
     }
   } else if (lab === "US Cannalytics") {
     const test = new RegExp(`^(${LAB_PANEL}) +(?:\\d+ +)?/ +\\d+ .+ +(${LAB_STATUS})$`, "i");
