@@ -3,7 +3,7 @@ import { z } from "zod";
 import { parseCoaText, parsedCoaSchema, type ParsedCoa } from "@shared/coa";
 import { adminAuthorized, readProvidedAdminToken } from "./admin-auth";
 import { isCoaStoreReady } from "./db";
-import { deleteCoaRecord, insertCoaRecord, listCoaRecords } from "./coa-store";
+import { deleteCoaRecord, flagCoaRecord, insertCoaRecord, listCoaRecords, listFlaggedCoas } from "./coa-store";
 import { extractPdfText, PdfReadError } from "./pdf-text";
 import { coaRateLimit } from "./rate-limit";
 
@@ -116,6 +116,11 @@ async function handlePdf(req: Request, res: Response) {
       sourceKind: "pdf",
       emptyReason: "pdf",
     });
+    const unreadable = parsed.warnings.find(({ code }) => code === "empty_text");
+    if (unreadable) {
+      res.status(422).json({ success: false, message: unreadable.message });
+      return;
+    }
     if (extracted.truncated) {
       parsed.warnings = [
         { code: "truncated_pdf", message: "Only the first 12 pages were read." },
@@ -134,6 +139,36 @@ async function handlePdf(req: Request, res: Response) {
 }
 
 export function registerCoaRoutes(app: Express): void {
+  app.get("/api/coa/flags", (req, res, next) => {
+    if (!requireAdmin(req, res)) return;
+    res.set("Cache-Control", "no-store");
+    if (!isCoaStoreReady()) {
+      res.status(503).json({ message: "Certificate storage is unavailable." });
+      return;
+    }
+    listFlaggedCoas().then((data) => res.json({ data })).catch(next);
+  });
+
+  app.put("/api/coa/records/:id/flag", express.json({ limit: "4kb" }), (req, res, next) => {
+    if (!requireAdmin(req, res)) return;
+    if (!ageConfirmed(req, undefined)) {
+      res.status(400).json({ message: "Confirm you are 21 or older." });
+      return;
+    }
+    const flag = z.object({ note: z.string().trim().max(1000) }).safeParse(req.body);
+    if (!flag.success) {
+      res.status(400).json({ message: "Enter a note of up to 1,000 characters." });
+      return;
+    }
+    if (!isCoaStoreReady()) {
+      res.status(503).json({ message: "Certificate storage is unavailable." });
+      return;
+    }
+    flagCoaRecord(req.params.id, flag.data.note)
+      .then((saved) => saved ? res.status(204).end() : res.status(404).json({ message: "Certificate not found." }))
+      .catch(next);
+  });
+
   app.get("/api/coa/records", (req, res, next) => {
     if (!requireAdmin(req, res)) return;
     if (!isCoaStoreReady()) {

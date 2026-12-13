@@ -276,9 +276,8 @@ describe("submission flow", { concurrency: 1 }, () => {
       },
       body: buildEmptyPdf(),
     });
-    assert.equal(empty.status, 200);
+    assert.equal(empty.status, 422);
     const emptyBody = await empty.json();
-    assert.match(emptyBody.data.warnings[0].message, /Scanned PDFs are not supported/);
-    assert.equal(emptyBody.saved, null);
+    assert.match(emptyBody.message, /Scanned PDFs are not supported/);
   });
 });

@@ -219,6 +219,54 @@ export function coaRecordLabel(parsed: ParsedCoa): string {
   return parsed.productName || parsed.strainName || parsed.sourceName || "Untitled certificate";
 }
 
+function methodTestingProfile(text: string) {
+  if (!/^Method Testing Laboratories\s*$/im.test(text) || !/\bTESTED SUMMARY\b/i.test(text)) return null;
+
+  const heading = text.match(/^.*Completion Date:.*Product Name:.*$/im)?.[0] ?? "";
+  const product = heading.match(/Product Name:\s*(.+?)\s+(?=\d{1,2}\/\d{1,2}\/\d{4}\b)/i)?.[1];
+  const date = heading.match(/\b\d{1,2}\/\d{1,2}\/\d{4}\b/)?.[0];
+  const batch = text.match(/^Batch #:[^\n]*?\s([\w-]+)\s*$/im)?.[1];
+  const lot = text.match(/^Lot ID:\s*([\w-]+)/im)?.[1];
+  const measures: Partial<Record<CannabinoidKey, Measure>> = {};
+  const names: Partial<Record<string, CannabinoidKey>> = {
+    thca: "thca", "d9-thc": "thc", cbd: "cbd", cbda: "cbda",
+    cbg: "cbg", cbn: "cbn", cbc: "cbc", thcv: "thcv",
+  };
+  // The potency table orders numeric cells as LOD (mg/g), result (mg/g),
+  // and result (%). Restrict matches to rows that have the expected columns.
+  const rows = text.matchAll(/^\s*(THCA|d9-THC|CBD|CBDA|CBG|CBN|CBC|THCV)[ \t]+[\d.]+[ \t]+(?:[\d.]+|ND|<LOQ)[ \t]+([\d.]+|ND|<LOQ)(?=\s|$)/gim);
+  for (const [, analyte, result] of Array.from(rows)) {
+    const key = names[analyte.toLowerCase()];
+    if (!key || measures[key]) continue;
+    const belowLimit = /^(ND|<LOQ)$/i.test(result);
+    const value = belowLimit ? 0 : Number(result);
+    if (Number.isFinite(value)) measures[key] = { value, unit: "%", raw: belowLimit ? result : result + "%" };
+  }
+
+  const terpenes = readTerpenes(text, []).flatMap((entry) => {
+    const spec = TERPENE_SPECS.find(({ name }) => name === entry.name);
+    if (!spec) return [];
+    const row = new RegExp(`^[ \t]*(?:${spec.pattern.source})[ \t]+(?:[\\d.,]+|ND|<LOQ)[ \t]+([\\d.]+|ND|<LOQ)(?=[ \t]|$)`, "im").exec(text);
+    if (!row) return [];
+    const raw = row[1];
+    const belowLimit = /^(ND|<LOQ)$/i.test(raw);
+    const value = belowLimit ? 0 : Number(raw);
+    return Number.isFinite(value)
+      ? [{ name: entry.name, measure: { value, unit: "%" as const, raw: belowLimit ? raw : raw + "%" } }]
+      : [];
+  }).sort((a, b) => b.measure.value - a.measure.value);
+
+  return {
+    productName: product ? cleanToken(product) : null,
+    labName: "Method Testing Laboratories",
+    batchId: batch ?? null,
+    lotId: lot ?? null,
+    testDate: date ? parseDateToken(date) : null,
+    measures,
+    terpenes,
+  };
+}
+
 export function parseCoaText(input: string, options: ParseCoaOptions = {}): ParsedCoa {
   const today = options.today ?? new Date();
   const text = normalizeCoaText(input);
@@ -238,11 +286,12 @@ export function parseCoaText(input: string, options: ParseCoaOptions = {}): Pars
     });
   }
 
-  const productName = labeledValue(text, ["product name", "product/strain", "sample name", "item name", "product"]);
+  const profile = methodTestingProfile(text);
+  const productName = profile ? profile.productName : labeledValue(text, ["product name", "product/strain", "sample name", "item name", "product"]);
   const strainName = labeledValue(text, ["strain name", "strain", "cultivar", "variety"]);
-  const labName = labeledValue(text, ["testing laboratory", "laboratory", "tested by", "issued by", "lab name", "lab"]);
-  let batchId = labeledValue(text, ["batch/lot", "batch number", "batch id", "batch no", "batch #", "batch"]);
-  let lotId = labeledValue(text, ["lot number", "lot id", "lot no", "lot #", "lot"]);
+  const labName = profile?.labName ?? labeledValue(text, ["testing laboratory", "laboratory", "tested by", "issued by", "lab name", "lab"]);
+  let batchId = profile ? profile.batchId : labeledValue(text, ["batch/lot", "batch number", "batch id", "batch no", "batch #", "batch"]);
+  let lotId = profile ? profile.lotId : labeledValue(text, ["lot number", "lot id", "lot no", "lot #", "lot"]);
   if (batchId && lotId && batchId === lotId) lotId = null;
   if (batchId && !lotId) {
     const parts = batchId.split(/\s*\/\s*/);
@@ -251,7 +300,7 @@ export function parseCoaText(input: string, options: ParseCoaOptions = {}): Pars
       lotId = cleanToken(parts[1]);
     }
   }
-  const testDate = parseDateToken(labeledValue(text, [
+  const testDate = profile ? profile.testDate : parseDateToken(labeledValue(text, [
     "date tested",
     "test date",
     "tested date",
@@ -275,8 +324,12 @@ export function parseCoaText(input: string, options: ParseCoaOptions = {}): Pars
     cbc: takeMeasure(text, /\bcbc\b/gi, taken),
   };
 
+  if (profile) {
+    // Generic line matching can pick up a neighboring table column.
+    for (const key of CANNABINOID_KEYS) cannabinoids[key] = profile.measures[key] ?? null;
+  }
   const warnings: CoaNote[] = [];
-  if (!cannabinoids.cbg) {
+  if (!profile && !cannabinoids.cbg) {
     const acid = takeMeasure(text, /\bcbg-?a\b/gi, taken);
     if (acid) {
       cannabinoids.cbg = acid;
@@ -284,7 +337,7 @@ export function parseCoaText(input: string, options: ParseCoaOptions = {}): Pars
     }
   }
 
-  const terpenes = readTerpenes(text, taken);
+  const terpenes = profile?.terpenes ?? readTerpenes(text, taken);
   const safety = {
     pesticides: readPanel(text, /\bpesticides?\b/gi),
     heavy_metals: readPanel(text, /\bheavy\s+metals?\b/gi),
@@ -477,6 +530,7 @@ function checkTotal(
     return { reported: null, computed: null, delta: null, unit: null, status: "skipped" };
   }
   if (!reported || !neutral || !acid) {
+    const calculated = !reported && neutral && acid ? computedFrom(neutral, acid, neutral.unit) : null;
     if (reported && (!neutral || !acid)) {
       const missing = [!neutral ? neutralName : null, !acid ? acidName : null].filter(Boolean).join(" and ");
       warnings.push({
@@ -494,9 +548,9 @@ function checkTotal(
     }
     return {
       reported: reported ? roundTo(reported.value, 3) : null,
-      computed: null,
+      computed: calculated?.value ?? null,
       delta: null,
-      unit: reported?.unit ?? null,
+      unit: reported?.unit ?? calculated?.unit ?? null,
       status: "skipped",
     };
   }
@@ -919,4 +973,49 @@ export function comparisonToJson(comparison: Comparison, records: CoaLibraryReco
       parsed: record.parsed,
     })),
   }, null, 2);
+}
+
+
+/** Spreadsheet-compatible concentrations use fractions (0.26 represents 26%). */
+export function trackerToCsv(records: CoaLibraryRecord[], layout: "VA" | "FL"): string {
+  const terpenes: [string, string][] = [
+    ["a-Pinene", "alpha-Pinene"], ["Camphene", "Camphene"], ["b-Pinene", "beta-Pinene"], ["Myrcene", "beta-Myrcene"],
+    ["a-Terpinene", "alpha-Terpinene"], ["Limonene", "Limonene"], ["Ocimene", "Ocimene"], ["y-Terpinene", "gamma-Terpinene"],
+    ["Terpinolene", "Terpinolene"], ["Linalool", "Linalool"], ["a-Humulene", "alpha-Humulene"], ["b-Caryophyllene", "beta-Caryophyllene"],
+    ["Delta3-Carene", "delta-3-Carene"], ["Eucalyptol", "Eucalyptol"], ["Isopulegol", "Isopulegol"], ["a-Bisabolol", "alpha-Bisabolol"],
+  ];
+  const cannabinoids: [string, CannabinoidKey | null][] = [
+    ["CBD", "cbd"], ["CBDA", "cbda"], ["Delta9-THC", "thc"], ["Delta9-THCA", "thca"], ["CBG", "cbg"], ["CBGA", null],
+    ["CBC", "cbc"], ["CBCA", null], ["CBDV", null], ["CBDVA", null], ["THCV", "thcv"], ["THCVA", null], ["CBN", "cbn"], ["Delta8-THC", null],
+  ];
+  const florida: [string, string][] = [
+    ["Terpineol", "Terpineol"], ["Endo-Fenchyl Alcohol", ""], ["E-Caryophyllene", ""], ["trans-Nerolidol", ""],
+    ["Borneol", "Borneol"], ["trans-Caryophyllene", ""], ["Guaiol", "Guaiol"], ["Farsnesene", "Farnesene"],
+    ["Valencene", "Valencene"], ["gamma-Terpinene", "gamma-Terpinene"], ["Geraniol", "Geraniol"], ["Cedrol", "Cedrol"],
+    ["Sabinene", "Sabinene"], ["a-Cedrene", "alpha-Cedrene"], ["Fenchone", "Fenchone"], ["Pulegone", "Pulegone"],
+    ["Nerol", "Nerol"], ["Geranyl Acetate", "Geranyl Acetate"], ["a-Phellandrene", "alpha-Phellandrene"],
+    ["Menthol", "Menthol"], ["E-Nerolidol", ""],
+  ];
+  const extra = layout === "FL" ? florida : [];
+  const header = ["Strains", "By:", "Ind/Sat", "Batch #", "Form", "THC %",
+    ...terpenes.map(([label]) => label), ...cannabinoids.map(([label]) => label), ...extra.map(([label]) => label)];
+  const fraction = (measure: Measure | null | undefined) => {
+    if (!measure) return "";
+    const percent = toPercent(measure);
+    return percent == null ? "" : String(roundTo(percent / 100, 8));
+  };
+  const lines = records.map(({ parsed }) => {
+    const terpene = (name: string) => fraction(parsed.terpenes.find((item) => item.name === name)?.measure);
+    const total = parsed.totals.thc;
+    const computed = total.computed == null || !total.unit ? null : { value: total.computed, unit: total.unit, raw: "" };
+    return [
+      parsed.strainName ?? parsed.productName ?? "", "", "", parsed.batchId ?? "", "",
+      fraction(parsed.cannabinoids.totalThc ?? computed),
+      ...terpenes.map(([, name]) => terpene(name)),
+      ...cannabinoids.map(([, key]) => key && !(key === "cbg" && parsed.warnings.some(({ code }) => code === "acid_alias"))
+        ? fraction(parsed.cannabinoids[key]) : ""),
+      ...extra.map(([, name]) => terpene(name)),
+    ];
+  });
+  return [header, ...lines].map((line) => line.map(csvCell).join(",")).join("\r\n");
 }

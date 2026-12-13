@@ -85,6 +85,7 @@ export const coaRecords = pgTable("coa_records", {
   sourceName: text("source_name"),
   sampleData: boolean("sample_data").notNull().default(false),
   parsed: jsonb("parsed").$type<ParsedCoa>().notNull(),
+  reviewNote: text("review_note"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 

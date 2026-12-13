@@ -115,6 +115,7 @@ export async function initDb(): Promise<boolean> {
     try {
       await client.unsafe(CREATE_COA_RECORDS);
       await client.unsafe(CREATE_COA_IDX);
+      await client.unsafe("ALTER TABLE coa_records ADD COLUMN IF NOT EXISTS review_note text");
       coaReady = true;
       console.log("Database schema ready (submissions and coa_records).");
     } catch (error) {

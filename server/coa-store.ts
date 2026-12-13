@@ -1,4 +1,4 @@
-import { desc, eq } from "drizzle-orm";
+import { desc, eq, isNotNull } from "drizzle-orm";
 import {
   coaRecordLabel,
   parsedCoaSchema,
@@ -45,4 +45,15 @@ export async function deleteCoaRecord(id: string): Promise<boolean> {
   const db = getDb();
   const removed = await db.delete(coaRecords).where(eq(coaRecords.id, id)).returning({ id: coaRecords.id });
   return removed.length > 0;
+}
+
+export async function flagCoaRecord(id: string, note: string): Promise<boolean> {
+  const rows = await getDb().update(coaRecords).set({ reviewNote: note }).where(eq(coaRecords.id, id))
+    .returning({ id: coaRecords.id });
+  return rows.length > 0;
+}
+
+export async function listFlaggedCoas() {
+  return getDb().select({ id: coaRecords.id, label: coaRecords.label, note: coaRecords.reviewNote })
+    .from(coaRecords).where(isNotNull(coaRecords.reviewNote)).orderBy(desc(coaRecords.createdAt)).limit(50);
 }
