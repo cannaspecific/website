@@ -12,12 +12,14 @@ import {
   formatSafety,
   parseCoaText,
   parsedCoaSchema,
+  trackerToCsv,
   type CoaLibraryRecord,
   type Comparison,
   type ParsedCoa,
 } from "@shared/coa";
 import { COA_SAMPLES } from "@shared/coa-samples";
 import {
+  COA_LIBRARY_LIMIT,
   coaWorkspaceRecords,
   coaWorkspaceReducer,
   initialCoaWorkspace,
@@ -29,6 +31,21 @@ import { SiteLayout, usePageTitle } from "@/components/site/chrome";
 const TOKEN_KEY = "cs_admin_token";
 const AGE_KEY = "cs_coa_age";
 const LIBRARY_KEY = "cs_coa_library";
+
+type Upload = { name: string; status: string };
+
+function missingFields(parsed: ParsedCoa): string[] {
+  const missing = [];
+  if (!parsed.productName && !parsed.strainName) missing.push("product");
+  if (!parsed.labName) missing.push("lab");
+  if (!parsed.batchId) missing.push("batch");
+  if (!parsed.testDate) missing.push("test date");
+  if (!parsed.cannabinoids.totalThc && parsed.totals.thc.computed == null) missing.push("total THC");
+  if (!parsed.cannabinoids.totalCbd && parsed.totals.cbd.computed == null) missing.push("total CBD");
+  if (!parsed.terpenes.length) missing.push("terpenes");
+  if (SAFETY_PANELS.some((panel) => parsed.safety[panel] == null || parsed.safety[panel] === "unknown")) missing.push("safety panels");
+  return missing;
+}
 
 const fieldClass = "mt-2 w-full rounded-md border border-[#cfc6b6] bg-white px-3 py-3 text-base text-[#14211c]";
 
@@ -45,7 +62,7 @@ function readLibrary(): CoaLibraryRecord[] {
     const raw = sessionStorage.getItem(LIBRARY_KEY);
     const parsed = raw ? JSON.parse(raw) as unknown : [];
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(isLibraryRecord).slice(0, 24);
+    return parsed.filter(isLibraryRecord).slice(0, COA_LIBRARY_LIMIT);
   } catch {
     return [];
   }
@@ -54,7 +71,7 @@ function readLibrary(): CoaLibraryRecord[] {
 function mergeRecords(local: CoaLibraryRecord[], remote: CoaLibraryRecord[]): CoaLibraryRecord[] {
   const seen = new Set(local.flatMap((record) => [record.id, record.serverId].filter((id): id is string => Boolean(id))));
   const extra = remote.filter((record) => record.serverId != null && !seen.has(record.serverId) && !seen.has(record.id));
-  return [...local, ...extra].slice(0, 24);
+  return [...local, ...extra].slice(0, COA_LIBRARY_LIMIT);
 }
 
 function download(filename: string, contents: string, type: string) {
@@ -78,6 +95,9 @@ export default function CoaPage() {
   const [selected, setSelected] = useState<string[]>([]);
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [uploads, setUploads] = useState<Upload[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const uploadingRef = useRef(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const send = (event: CoaWorkspaceEvent) => {
@@ -161,6 +181,11 @@ export default function CoaPage() {
         send({ type: "parseFailure", message: "The reader returned a result this page could not use." });
         return;
       }
+      const unreadable = parsed.data.warnings.find(({ code }) => code === "empty_text");
+      if (unreadable) {
+        send({ type: "parseFailure", message: unreadable.message });
+        return "Couldn't read: " + unreadable.message;
+      }
       const record: CoaLibraryRecord = {
         id: crypto.randomUUID(),
         serverId: body.saved?.id ?? null,
@@ -176,12 +201,12 @@ export default function CoaPage() {
   }
 
   async function readFile(file: File) {
-    if (!age) return;
+    if (!age) return "Couldn't read: Confirm you are 21 or older.";
     if (file.type && file.type !== "application/pdf") {
       setActionError("Upload a PDF, or paste the certificate text.");
-      return;
+      return "Couldn't read: Upload a PDF.";
     }
-    if (coaWorkspaceReducer(workspaceRef.current, { type: "parse" }) === workspaceRef.current) return;
+    if (coaWorkspaceReducer(workspaceRef.current, { type: "parse" }) === workspaceRef.current) return "Couldn't read: Reader is busy.";
     setActionError(null);
     send({ type: "parse" });
     try {
@@ -191,31 +216,59 @@ export default function CoaPage() {
           "content-type": "application/pdf",
           "x-admin-token": token,
           "x-age-confirmed": "yes",
-          "x-coa-filename": file.name,
+          "x-coa-filename": file.name.replace(/[^\x20-\x7e]/g, "_").slice(0, 180),
         },
         body: await file.arrayBuffer(),
       });
       const body = await response.json().catch(() => null);
       if (!response.ok || !body?.data) {
         send({ type: "parseFailure", message: body?.message || "The PDF could not be read." });
-        return;
+        return "Couldn't read: " + (body?.message || "The PDF could not be read.");
       }
       const parsed = parsedCoaSchema.safeParse(body.data);
       if (!parsed.success) {
         send({ type: "parseFailure", message: "The reader returned a result this page could not use." });
-        return;
+        return "Couldn't read: The reader returned an unusable result.";
+      }
+      const unreadable = parsed.data.warnings.find(({ code }) => code === "empty_text");
+      if (unreadable) {
+        send({ type: "parseFailure", message: unreadable.message });
+        return "Couldn't read: " + unreadable.message;
       }
       const record: CoaLibraryRecord = {
         id: crypto.randomUUID(),
         serverId: body.saved?.id ?? null,
         parsed: parsed.data,
       };
-      setFocusedId(record.id);
-      setSelected((current) => current.length >= 4 ? current : [...current, record.id]);
       send({ type: "parseSuccess", record });
       if (body.message) setActionError(body.message);
+      const missing = missingFields(parsed.data);
+      return missing.length ? `Partially read: ${missing.join(", ")}` : "Read OK";
     } catch {
       send({ type: "parseFailure", message: "Could not reach the server." });
+      return "Couldn't read: Could not reach the server.";
+    }
+  }
+
+  async function readBatch(files: File[]) {
+    if (!age || !files.length || uploadingRef.current || busy) return;
+    if (files.length > 30) {
+      setActionError(`Choose up to 30 PDFs per batch.`);
+      return;
+    }
+    uploadingRef.current = true;
+    setUploading(true);
+    setUploads(files.map((file) => ({ name: file.name, status: "Queued" })));
+    const update = (index: number, status: string) =>
+      setUploads((current) => current.map((entry, i) => i === index ? { ...entry, status } : entry));
+    try {
+      for (let index = 0; index < files.length; index += 1) {
+        update(index, "Reading?");
+        update(index, await readFile(files[index]));
+      }
+    } finally {
+      uploadingRef.current = false;
+      setUploading(false);
     }
   }
 
@@ -265,7 +318,7 @@ export default function CoaPage() {
   const records = coaWorkspaceRecords(workspace) ?? [];
   const open = workspace.status === "idle" || workspace.status === "parsing" || workspace.status === "error";
   const busy = workspace.status === "parsing" || workspace.status === "opening";
-  const focused = records.find((record) => record.id === focusedId) ?? records[0] ?? null;
+  const focused = records.find((record) => record.id === focusedId) ?? null;
   const chosen = selected.flatMap((id) => {
     const record = records.find((item) => item.id === id);
     return record ? [record] : [];
@@ -348,17 +401,37 @@ export default function CoaPage() {
             focused={focused}
             selected={selected}
             comparison={comparison}
-            busy={busy}
+            busy={busy || uploading}
+            uploading={uploading}
+            uploads={uploads}
             actionError={actionError}
             fileRef={fileRef}
             onDismiss={() => send({ type: "dismiss" })}
             onPaste={() => void readText(paste, "Pasted text")}
-            onFile={(file) => void readFile(file)}
+            onFiles={(files) => void readBatch(files)}
             onSample={loadSample}
             onToggle={toggleSelected}
-            onFocus={setFocusedId}
+            onFocus={(id) => setFocusedId((current) => current === id ? null : id)}
+            onFlag={async (record, note) => {
+              if (!age || !record.serverId) return "Save the certificate before reporting it.";
+              try {
+                const response = await fetch(`/api/coa/records/${record.serverId}/flag`, {
+                  method: "PUT",
+                  headers: { "x-admin-token": token, "x-age-confirmed": "yes", "content-type": "application/json" },
+                  body: JSON.stringify({ note }),
+                });
+                if (response.ok) return "Flag saved for review.";
+                return (await response.json().catch(() => null))?.message || "Could not save the flag.";
+              } catch {
+                return "Could not reach the server.";
+              }
+            }}
             onRemove={(record) => void removeRecord(record)}
             onExport={(kind) => {
+              if (kind === "VA" || kind === "FL") {
+                download(`coa-tracker-${kind.toLowerCase()}.csv`, trackerToCsv(chosen.length ? chosen : records, kind), "text/csv;charset=utf-8");
+                return;
+              }
               if (!comparison) return;
               if (kind === "csv") download("coa-comparison.csv", comparisonToCsv(comparison), "text/csv;charset=utf-8");
               else download("coa-comparison.json", comparisonToJson(comparison, chosen), "application/json");
@@ -385,14 +458,43 @@ function Workspace(props: {
   fileRef: RefObject<HTMLInputElement>;
   onDismiss: () => void;
   onPaste: () => void;
-  onFile: (file: File) => void;
+  onFiles: (files: File[]) => void;
+  uploads: Upload[];
+  uploading: boolean;
   onSample: (id: string) => void;
   onToggle: (id: string) => void;
   onFocus: (id: string) => void;
+  onFlag: (record: CoaLibraryRecord, note: string) => Promise<string>;
   onRemove: (record: CoaLibraryRecord) => void;
-  onExport: (kind: "csv" | "json") => void;
+  onExport: (kind: "csv" | "json" | "VA" | "FL") => void;
 }) {
   const { workspace } = props;
+  const [sort, setSort] = useState({ column: 0, descending: false });
+  const [showCompare, setShowCompare] = useState(false);
+  const rows = props.records.map((record) => {
+    const parsed = record.parsed;
+    const statuses = Object.values(parsed.safety);
+    const total = (key: "thc" | "cbd") => {
+      const check = parsed.totals[key];
+      const report = key === "thc" ? parsed.cannabinoids.totalThc : parsed.cannabinoids.totalCbd;
+      return report ? formatMeasure(report) : check.computed == null ? "?" : `${check.computed} ${check.unit ?? ""} (calculated)`;
+    };
+    const topTerpenes = [...parsed.terpenes].sort((a, b) =>
+      terpeneAmount(b.measure) - terpeneAmount(a.measure)).slice(0, 3).map(({ name }) => name).join(", ");
+    const missing = missingFields(parsed);
+    return {
+      record,
+      values: [
+        coaRecordLabel(parsed), parsed.labName, parsed.batchId, parsed.testDate,
+        total("thc"), total("cbd"),
+        topTerpenes, statuses.includes("fail") ? "Fail" : statuses.every((status) => status === "pass") ? "Pass" : "Incomplete",
+        String(parsed.flags.length), missing.length ? `Missing: ${missing.join(", ")}` : "All key fields found",
+      ],
+    };
+  }).sort((a, b) => (sort.descending ? -1 : 1) *
+    (a.values[sort.column] ?? "").localeCompare(b.values[sort.column] ?? "", undefined, { numeric: true }));
+  const finished = props.uploads.filter(({ status }) => status !== "Queued" && status !== "Reading?").length;
+  const readCount = props.uploads.filter(({ status }) => status === "Read OK" || status.startsWith("Partially read")).length;
   return (
     <div className="mt-8 space-y-8">
       {workspace.notice && (
@@ -414,27 +516,111 @@ function Workspace(props: {
         <span>I am 21 or older. Required before a certificate is read.</span>
       </label>
 
+      <section>
+        <h2 className="font-heading text-2xl">Results</h2>
+        <p className="mt-2 text-sm">Upload PDFs, review the results, then select two to four certificates to compare or export.</p>
+        {props.selected.length >= 2 && (
+          <button type="button" className="mt-3 rounded-full bg-[#0f4d3a] px-4 py-2 text-sm font-semibold text-white"
+            onClick={() => setShowCompare((current) => !current)}>
+            {showCompare ? "Hide comparison" : "Compare selected"} ({props.selected.length})
+          </button>
+        )}
+        {rows.length > 0 && (
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button type="button" onClick={() => props.onExport("VA")} className="rounded-full border px-4 py-2 text-sm">Export VA tracker CSV</button>
+            <button type="button" onClick={() => props.onExport("FL")} className="rounded-full border px-4 py-2 text-sm">Export FL tracker CSV</button>
+            <span className="self-center text-sm">{props.selected.length ? "Selected results" : "All results"}</span>
+          </div>
+        )}
+        {props.actionError && <p role="status" className="mt-2 text-sm">{props.actionError}</p>}
+        {rows.length === 0 ? <p className="mt-3 text-sm">No results yet.</p> : (
+          <div className="mt-4 overflow-x-auto rounded-xl border border-[#ddd4c4]">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-[#efeae0]">
+                <tr>
+                  <th scope="col" className="p-3">Compare</th>
+                  {["Product / strain", "Lab", "Batch", "Test date", "Total THC", "Total CBD", "Top terpenes", "Safety", "Flags", "Reader status"].map((label, column) => (
+                    <th key={label} scope="col" className="p-3 whitespace-nowrap"
+                      aria-sort={column === sort.column ? sort.descending ? "descending" : "ascending" : "none"}>
+                      <button type="button" onClick={() => setSort({ column, descending: sort.column === column && !sort.descending })}>
+                        {label}{column === sort.column ? sort.descending ? " ?" : " ?" : ""}
+                      </button>
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map(({ record, values }) => (
+                  <Fragment key={record.id}>
+                    <tr className="border-t border-[#eee6d8]">
+                      <td className="p-3">
+                        <input type="checkbox" checked={props.selected.includes(record.id)}
+                          aria-label={`Compare ${values[0]}`} onChange={() => props.onToggle(record.id)} />
+                      </td>
+                      <th scope="row" className="p-3">
+                        <button type="button" className="text-left underline" aria-expanded={props.focused?.id === record.id}
+                          onClick={() => props.onFocus(record.id)}>{values[0]}</button>
+                      </th>
+                      {values.slice(1).map((value, index) => <td key={index} className="p-3">{value || "?"}</td>)}
+                    </tr>
+                    {props.focused?.id === record.id && (
+                      <tr><td colSpan={11} className="p-3">
+                        <Detail parsed={record.parsed} />
+                        <details className="mt-3">
+                          <summary className="cursor-pointer text-sm underline">This looks wrong</summary>
+                          <FlagForm disabled={!props.age || !record.serverId} onFlag={(note) => props.onFlag(record, note)} />
+                        </details>
+                        <button type="button" className="mt-2 text-sm underline" disabled={props.busy}
+                          onClick={() => props.onRemove(record)}>Remove certificate</button>
+                      </td></tr>
+                    )}
+                  </Fragment>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
       <div className="grid gap-6 lg:grid-cols-2">
         <section className="rounded-2xl border border-[#ddd4c4] bg-[#f7f4ec] p-5 md:p-6">
           <h2 className="font-heading text-2xl">Add a certificate</h2>
           <p className="mt-2 text-sm leading-relaxed text-[#24312c]">
             The PDF is sent to the server, which reads its text layer and does not keep the file. A scan without selectable text will not work.
           </p>
-          <label className="mt-5 block text-sm font-semibold">
-            PDF
+          <label className="mt-5 block rounded-xl border border-dashed border-[#0f4d3a] p-4 text-sm font-semibold"
+            onDragOver={(event) => event.preventDefault()}
+            onDrop={(event) => {
+              event.preventDefault();
+              if (props.age && !props.busy) props.onFiles(Array.from(event.dataTransfer.files));
+            }}>
+            Drop PDFs here or choose files
             <input
               ref={props.fileRef}
               type="file"
+              multiple
+              disabled={!props.age || props.busy}
               accept="application/pdf,.pdf"
               className="mt-2 block w-full text-sm"
               data-coa-upload="pdf"
               onChange={(event) => {
-                const file = event.target.files?.[0];
+                const files = Array.from(event.target.files ?? []);
                 event.target.value = "";
-                if (file) props.onFile(file);
+                props.onFiles(files);
               }}
             />
           </label>
+          {props.uploads.length > 0 && (
+            <div className="mt-4 text-sm">
+              <p role="status">{props.uploading ? `${finished} of ${props.uploads.length} processed` : `${readCount} of ${props.uploads.length} read`}</p>
+              <progress aria-label="PDFs processed" max={props.uploads.length} value={finished} className="w-full" />
+              <ul className="mt-2 max-h-52 space-y-2 overflow-auto">
+                {props.uploads.map(({ name, status }, index) => (
+                  <li key={index} className="break-words"><strong>{name}</strong> ? {status}</li>
+                ))}
+              </ul>
+            </div>
+          )}
           <label className="mt-5 block text-sm font-semibold" htmlFor="coa-paste">
             Or paste certificate text
           </label>
@@ -460,9 +646,6 @@ function Workspace(props: {
               {workspace.message}{" "}
               <button type="button" className="underline" onClick={props.onDismiss}>Dismiss</button>
             </p>
-          )}
-          {props.actionError && workspace.status !== "error" && (
-            <p role="status" className="mt-3 text-sm text-[#24312c]">{props.actionError}</p>
           )}
         </section>
 
@@ -490,41 +673,7 @@ function Workspace(props: {
         </section>
       </div>
 
-      <section>
-        <h2 className="font-heading text-2xl">Library</h2>
-        <p className="mt-2 text-sm text-[#24312c]">Select 2 to 4 certificates to compare. Shaded comparison rows are not the same.</p>
-        {props.records.length === 0 && <p className="mt-4 text-[#24312c]">No certificates in this tab yet.</p>}
-        <ul className="mt-4 grid gap-3 md:grid-cols-2">
-          {props.records.map((record) => (
-            <li key={record.id} className="rounded-xl border border-[#ddd4c4] bg-[#f7f4ec] p-4">
-              <div className="flex items-start gap-3">
-                <input
-                  type="checkbox"
-                  className="mt-1 h-4 w-4"
-                  checked={props.selected.includes(record.id)}
-                  aria-label={`Compare ${coaRecordLabel(record.parsed)}`}
-                  onChange={() => props.onToggle(record.id)}
-                />
-                <div className="min-w-0 flex-1">
-                  <button type="button" className="text-left font-heading text-xl" onClick={() => props.onFocus(record.id)}>
-                    {coaRecordLabel(record.parsed)}
-                  </button>
-                  <p className="mt-1 text-xs uppercase tracking-wide text-[#3d4a44]">
-                    {record.parsed.sampleData ? "Sample data · " : ""}
-                    {record.serverId ? "Parsed fields saved" : "This tab only"}
-                    {" · "}Reader confidence {record.parsed.confidence}/100
-                  </p>
-                </div>
-                <button type="button" className="text-sm underline" onClick={() => props.onRemove(record)}>Remove</button>
-              </div>
-            </li>
-          ))}
-        </ul>
-      </section>
-
-      {props.focused && <Detail parsed={props.focused.parsed} />}
-
-      <section data-coa-compare="true">
+      <section data-coa-compare="true" hidden={!showCompare || !props.comparison}>
         <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <h2 className="font-heading text-2xl">Comparison</h2>
@@ -548,6 +697,34 @@ function Workspace(props: {
   );
 }
 
+function FlagForm({ disabled, onFlag }: { disabled: boolean; onFlag: (note: string) => Promise<string> }) {
+  const [note, setNote] = useState("");
+  const [status, setStatus] = useState("");
+  const [saving, setSaving] = useState(false);
+  if (disabled) return <p className="mt-2 text-sm">Flagging requires a saved certificate and 21+ confirmation.</p>;
+  return (
+    <form className="mt-2 max-w-xl" onSubmit={async (event) => {
+      event.preventDefault();
+      if (saving) return;
+      setSaving(true);
+      setStatus(await onFlag(note));
+      setSaving(false);
+    }}>
+      <label className="block text-sm">Optional note
+        <textarea className={fieldClass} maxLength={1000} value={note} onChange={(event) => setNote(event.target.value)} />
+      </label>
+      <button type="submit" disabled={saving} className="mt-2 rounded-full border px-4 py-2 text-sm">Save flag</button>
+      <p role="status" className="mt-2 text-sm">{status}</p>
+    </form>
+  );
+}
+
+function terpeneAmount(measure: ParsedCoa["terpenes"][number]["measure"]) {
+  if (measure.unit === "%") return (measure.value ?? 0) * 10;
+  if (measure.unit === "mg/g") return measure.value ?? 0;
+  return 0;
+}
+
 function Detail({ parsed }: { parsed: ParsedCoa }) {
   return (
     <section className="rounded-2xl border border-[#ddd4c4] bg-white p-5 md:p-6">
@@ -556,13 +733,7 @@ function Detail({ parsed }: { parsed: ParsedCoa }) {
           <p className="kicker text-[#6f2e24]">{parsed.sampleData ? "Sample data" : "Parsed certificate"}</p>
           <h2 className="mt-2 font-heading text-3xl">{coaRecordLabel(parsed)}</h2>
         </div>
-        <p className="rounded-full border border-[#cfc6b6] px-3 py-1 text-sm">
-          Reader confidence {parsed.confidence}/100
-        </p>
       </div>
-      <p className="mt-3 text-sm leading-relaxed text-[#24312c]">
-        Reader confidence scores how many fields were recognized. It is not a grade of the product.
-      </p>
       <dl className="mt-5 grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
         {([
           ["Lab", parsed.labName],
@@ -660,7 +831,6 @@ function CompareTable({ comparison }: { comparison: Comparison }) {
               <th key={column.id} scope="col" className="px-3 py-3 font-medium">
                 {column.label}
                 {column.sampleData ? " (sample)" : ""}
-                <span className="mt-1 block normal-case tracking-normal">Confidence {column.confidence}/100</span>
               </th>
             ))}
           </tr>

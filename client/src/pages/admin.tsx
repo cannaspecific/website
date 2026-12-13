@@ -11,6 +11,7 @@ const TOKEN_KEY = "cs_admin_token";
 
 export default function Admin() {
   usePageTitle("Submissions — CannaSpecific");
+  const [flags, setFlags] = useState<{ id: string; label: string; note: string }[] | null>(null);
   const [token, setToken] = useState("");
   const [session, dispatch] = useReducer(adminSessionReducer, initialAdminSession);
   const sessionRef = useRef(session);
@@ -36,6 +37,7 @@ export default function Admin() {
   async function load(nextToken = token) {
     if (adminSessionReducer(sessionRef.current, { type: "load" }) === sessionRef.current) return;
     send({ type: "load" });
+    setFlags(null);
     try {
       const response = await fetch("/api/admin/submissions", {
         headers: { "x-admin-token": nextToken },
@@ -47,6 +49,11 @@ export default function Admin() {
       }
       sessionStorage.setItem(TOKEN_KEY, nextToken);
       send({ type: "loadSuccess", rows: Array.isArray(body?.data) ? body.data : [] });
+      void fetch("/api/coa/flags", { headers: { "x-admin-token": nextToken } })
+        .then(async (response) => {
+          if (response.ok && sessionStorage.getItem(TOKEN_KEY) === nextToken) setFlags((await response.json()).data);
+        })
+        .catch(() => setFlags(null));
     } catch {
       send({ type: "loadFailure", message: "Could not reach the server." });
     }
@@ -88,6 +95,16 @@ export default function Admin() {
         <p className="mt-3 max-w-2xl text-[#24312c]">
           This page lists waitlist signups, pilot inquiries, and older interest-form rows. It asks for the admin token set on the server. The token is kept in this browser tab only. The same token opens the <a className="underline underline-offset-4" href="/coa">certificate beta</a>.
         </p>
+        {flags && (
+          <section className="mt-6">
+            <h2 className="font-heading text-2xl">Flagged certificates</h2>
+            {flags.length ? (
+              <ul className="mt-2 space-y-2">
+                {flags.map((flag) => <li key={flag.id}><strong>{flag.label}</strong>{flag.note ? ` ? ${flag.note}` : ""}</li>)}
+              </ul>
+            ) : <p className="mt-2 text-sm">No certificates flagged.</p>}
+          </section>
+        )}
         <form
           className="mt-8 flex flex-col gap-3 sm:flex-row"
           onSubmit={(event) => {

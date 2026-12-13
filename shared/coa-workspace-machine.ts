@@ -2,7 +2,7 @@ import type { CoaLibraryRecord } from "./coa";
 
 /**
  * Private certificate beta: unlock with the admin token, then read one
- * certificate at a time into a library of at most 24.
+ * certificate at a time into a library of at most 50.
  *
  *   closed   --open-->        opening
  *   opening  --openSuccess--> idle
@@ -20,7 +20,7 @@ import type { CoaLibraryRecord } from "./coa";
  * slow token check cannot overwrite a library that is already open.
  */
 
-export const COA_LIBRARY_LIMIT = 24;
+export const COA_LIBRARY_LIMIT = 50;
 
 type OpenFields = {
   records: CoaLibraryRecord[];

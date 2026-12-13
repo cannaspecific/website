@@ -14,6 +14,7 @@ import {
   parseCoaText,
   parsedCoaSchema,
   totalsDisagree,
+  trackerToCsv,
   type CoaLibraryRecord,
 } from "./coa";
 
@@ -254,5 +255,39 @@ describe("certificate comparison export", () => {
   it("refuses a comparison that is not 2 to 4 certificates", () => {
     const one = libraryRecord(COA_SAMPLES[0].text, "only");
     assert.throws(() => compareCoas([one]), /2 to 4/);
+  });
+});
+
+
+describe("Method Testing table profile", () => {
+  it("extracts the percent column and identifies reported non-detects", () => {
+    const record = libraryRecord([
+      "Method Testing Laboratories",
+      "Completion Date: Product Name: Synthetic Flower 12/01/2026 13:12 ORDER-1 Order #",
+      "Batch #: Sampled Gross Weight: 12.00 g TEST-BATCH",
+      "Lot ID: TEST-LOT Total Batch Wgt or Vol: 100.0g",
+      "TESTED SUMMARY",
+      "THCA 0.000001 180 18.0 200 N/A",
+      "d9-THC 0.00001 10.1 1.01 11",
+      "CBD 0.00001 ND ND N/A",
+      "CBDA 0.00001 ND ND N/A",
+      "TERPENES SUMMARY",
+      "D-Limonene 1700.00 0.170",
+      "beta-Myrcene 830.00 0.083",
+    ].join("\n"), "method-synthetic");
+
+    assert.equal(record.parsed.productName, "Synthetic Flower");
+    assert.equal(record.parsed.labName, "Method Testing Laboratories");
+    assert.equal(record.parsed.batchId, "TEST-BATCH");
+    assert.equal(record.parsed.testDate, "2026-12-01");
+    assert.equal(record.parsed.cannabinoids.thca?.value, 18);
+    assert.equal(record.parsed.cannabinoids.thc?.value, 1.01);
+    assert.equal(record.parsed.cannabinoids.cbd?.raw, "ND");
+    assert.equal(record.parsed.totals.thc.computed, 16.796);
+    assert.equal(record.parsed.totals.cbd.computed, 0);
+    assert.equal(record.parsed.terpenes[0]?.measure.value, 0.17);
+    const csv = trackerToCsv([record], "VA");
+    assert.match(csv, /^"Strains","By:","Ind\/Sat","Batch #","Form","THC %"/);
+    assert.ok(csv.includes('"Synthetic Flower","","","TEST-BATCH","","0.16796"'));
   });
 });
