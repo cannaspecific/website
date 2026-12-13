@@ -6,6 +6,7 @@ import {
   SAFETY_PANELS,
   coaRecordLabel,
   compareCoas,
+  PARSER_VERSION,
   comparisonToCsv,
   comparisonToJson,
   formatMeasure,
@@ -484,6 +485,7 @@ function Workspace(props: {
   const rows = props.records.map((record) => {
     const parsed = record.parsed;
     const statuses = Object.values(parsed.safety);
+    const outdated = parsed.parserVersion !== PARSER_VERSION;
     const total = (key: "thc" | "cbd") => {
       const check = parsed.totals[key];
       const report = key === "thc" ? parsed.cannabinoids.totalThc : parsed.cannabinoids.totalCbd;
@@ -498,8 +500,8 @@ function Workspace(props: {
       values: [
         coaRecordLabel(parsed), parsed.labName, parsed.batchId, parsed.testDate,
         total("thc"), total("cbd"),
-        topTerpenes, statuses.includes("fail") ? "Fail" : statuses.every((status) => status === "pass") ? "Pass" : "Incomplete",
-        String(parsed.flags.length), missing.length ? `Missing: ${missing.join(", ")}` : "All key fields found",
+        topTerpenes, outdated ? "Recheck required" : statuses.includes("fail") ? "Fail" : statuses.every((status) => status === "pass") ? "Pass" : "Incomplete",
+        String(parsed.flags.length), outdated ? "Older parse. Re-upload to verify." : missing.length ? `Missing: ${missing.join(", ")}` : "All key fields found",
       ],
     };
   }).sort((a, b) => {

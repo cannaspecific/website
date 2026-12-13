@@ -361,3 +361,70 @@ describe("Method Testing table profile", () => {
     assert.ok(csv.includes('"Synthetic Flower","","","TEST-BATCH","","0.16796"'));
   });
 });
+
+describe("lab-specific result columns", () => {
+  it("keeps the Modern Canna safety summary separate from detailed tests", () => {
+    const parsed = parseCoaText([
+      "Modern Canna",
+      "Potency Summary (As Received) Terpenes Summary (Top Ten)",
+      "Analyte % mg Analyte %",
+      "delta 9-THC 73.8 369 d-Limonene 0.81",
+      "THCa <LOQ <LOQ",
+      "Analysis Summary",
+      "Residual Solvents Not Tested Water Activity PASS",
+      "Heavy Metals PASS Microbials PASS",
+      "Potency by HPLC",
+      "Total THC 73.8 100 0.1 0.9",
+      "Residual Solvents by GC/MS-HS",
+      "Example analyte ND PASS",
+    ].join("\n"));
+    assert.equal(parsed.cannabinoids.thc?.value, 73.8);
+    assert.equal(parsed.cannabinoids.thca?.raw, "<LOQ");
+    assert.equal(parsed.terpenes.find(({ name }) => name === "Limonene")?.measure.value, 0.81);
+    assert.equal(parsed.safety.residual_solvents, "not_tested");
+    assert.equal(parsed.safety.heavy_metals, "pass");
+  });
+
+  it("takes Green Analytics results from the percent column and retains reporting-limit markers", () => {
+    const parsed = parseCoaText([
+      "Green Analytics West Virginia",
+      "METRC ID: SAMPLE-123",
+      "THC 0.1 68.23 682.3",
+      "THCa 0.1 < MRL < MRL",
+      "Alpha-Humulene 0.05 0.25 2.5 Heavy Metals Microbials",
+      "Alpha-Pinene 0.01 < MRL < MRL",
+      "PASS NOT TESTED",
+      "Water Activity Solvents",
+      "Not Tested PASS",
+    ].join("\n"));
+    assert.equal(parsed.cannabinoids.thc?.value, 68.23);
+    assert.equal(parsed.cannabinoids.thca?.raw, "< MRL");
+    assert.equal(parsed.terpenes.find(({ name }) => name === "alpha-Humulene")?.measure.value, 0.25);
+    assert.equal(parsed.safety.heavy_metals, "pass");
+    assert.equal(parsed.safety.microbials, "not_tested");
+  });
+
+  it("takes US Cannalytics percent results instead of container milligrams", () => {
+    const parsed = parseCoaText([
+      "uscannalytics.com Regulatory Compliance Testing",
+      "THCa 0.05 19.5 681",
+      "Δ 9-THC 0.05 1.12 39.2",
+      "Total THC 18.2 637",
+      "β -Myrcene 0.007 0.623 6.23",
+    ].join("\n"));
+    assert.equal(parsed.cannabinoids.thc?.value, 1.12);
+    assert.equal(parsed.cannabinoids.thca?.value, 19.5);
+    assert.equal(parsed.cannabinoids.totalThc?.value, 18.2);
+    assert.equal(parsed.terpenes.find(({ name }) => name === "beta-Myrcene")?.measure.value, 0.623);
+  });
+
+  it("separates ACS potency and adjacent summary cells", () => {
+    const parsed = parseCoaText([
+      "acslab.com Completion Date: 2026-11-03",
+      "THCA-A 120 3.21E-5 0.012 250.0 25.0",
+      "Delta-9 THC 12.0 1.31E-5 0.012 13.1 1.31 0.842%",
+    ].join("\n"));
+    assert.equal(parsed.cannabinoids.thc?.value, 1.31);
+    assert.equal(parsed.cannabinoids.thca?.unit, "%");
+  });
+});

@@ -49,15 +49,18 @@ function itemsToText(items: { str?: string; transform?: number[] }[]): string {
     positioned.push({ str: item.str, x: item.transform[4] ?? 0, y: item.transform[5] ?? 0 });
   }
   positioned.sort((a, b) => b.y - a.y || a.x - b.x);
-  const lines: string[][] = [];
+  const lines: Positioned[][] = [];
   let currentY: number | null = null;
   for (const item of positioned) {
     if (currentY == null || Math.abs(item.y - currentY) > 2) {
-      lines.push([item.str]);
+      lines.push([item]);
       currentY = item.y;
     } else {
-      lines[lines.length - 1].push(item.str);
+      lines[lines.length - 1].push(item);
     }
   }
-  return lines.map((parts) => parts.join(" ").replace(/[ ]{2,}/g, " ").trim()).filter(Boolean).join("\n");
+  // Text fragments on one visual row can have slightly different baselines.
+  // Sort each grouped row horizontally before reading adjacent cells.
+  return lines.map((parts) => parts.sort((a, b) => a.x - b.x)
+    .map((part) => part.str).join(" ").replace(/[ ]{2,}/g, " ").trim()).filter(Boolean).join("\n");
 }
