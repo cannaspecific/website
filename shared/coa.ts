@@ -267,6 +267,82 @@ function methodTestingProfile(text: string) {
   };
 }
 
+type LabLayout = {
+  labName: string;
+  productName?: string | null;
+  strainName?: string | null;
+  batchId?: string | null;
+  lotId?: string | null;
+  testDate?: string | null;
+};
+
+function otherLabProfile(text: string): LabLayout | null {
+  const field = (pattern: RegExp) => cleanToken(text.match(pattern)?.[1] ?? "");
+  const date = (pattern: RegExp) => parseDateToken(field(pattern) ?? "");
+
+  if (/^(?:Certificate of Analysis[ \t]+)?Green Analytics West Virginia\b/im.test(text) && /\bMETRC ID:/i.test(text)) {
+    return {
+      labName: "Green Analytics West Virginia",
+      productName: field(/\bItem Name:?[ \t]+(.+?)(?=[ \t]+(?:Sample Received:|Quantity\b)|$)/im),
+      batchId: field(/\bMETRC ID:[ \t]*([\w-]+)/i),
+      testDate: date(/\bDate Tested[ \t]+([^\n]+)/i),
+    };
+  }
+  if (/\bacslab(?:cannabis)?\.com\b/i.test(text) && /\bCompletion Date:/i.test(text)) {
+    return {
+      labName: "ACS Laboratory",
+      productName: field(/^([^\n]+)\n[ \t]*Sample Matrix:/im),
+      strainName: field(/\bCultivars:[ \t]*(.+?)(?=[ \t]+Production Date:|$)/im),
+      batchId: field(/^Batch #[ \t]*:?[ \t]*([\w-]+)/im),
+      lotId: field(/\bLot ID:[ \t]*(.+?)(?=[ \t]+Cultivation Date:|$)/im),
+      testDate: date(/\bCompletion Date:[ \t]*([^\n]+)/i),
+    };
+  }
+  if (/\bSample MTL #:/i.test(text) && /\bMethod Testing Labs\b/i.test(text)) {
+    return {
+      labName: "Method Testing Laboratories",
+      productName: field(/\bProduct Name:[ \t]*(.+?)(?=[ \t]+Batch Client #|$)/im),
+      strainName: field(/\bCultivars:[ \t]*([^\n]+)/i),
+      batchId: field(/\bBatch Client #[ \t]*:?[ \t]*([\w-]+)/i),
+      lotId: field(/\bLot ID:[ \t]*([\w-]+)/i),
+      testDate: date(/\b(?:Completion Date|Report Date|Date Tested):?[ \t]+([^\n]+)/i)
+        ?? date(/\bLab Director[ \t]+(\d{1,2}\/\d{1,2}\/20\d{2})\b/i),
+    };
+  }
+  if (/\b(?:Modern[ \t]*Canna|moderncanna\.com)\b/i.test(text) && /\bANALYSIS SUMMARY\b/i.test(text)) {
+    const completion = field(/\bCompleted:[ \t]*(\d{1,2}\/\d{1,2}\/\d{2,4})\b/i);
+    return {
+      labName: "Modern Canna",
+      productName: field(/^[ \t]*Product Name:[ \t]*(.+?)(?=[ \t]+(?:Units Sampled|Completed):|$)/im)
+        ?? field(/^(.+?)[ \t]+Product Name:[ \t]*$/im),
+      strainName: field(/\bSample Alias:[ \t]*(.+?)(?=[ \t]+Lab ID:|$)/im)
+        ?? field(/\bCultivar:[ \t]*(.+?)(?=[ \t]+Batch Unit Size:|$)/im)
+        ?? field(/^(.+?)[ \t]+Cultivar:[ \t]*$/im),
+      batchId: field(/^([\w-]+)[ \t]+Batch Name:[ \t]*$/im)
+        ?? field(/^(\d+_\d+)(?=[ \t]|$)/m)
+        ?? field(/^Batch:[ \t]*([\w-]+)/im),
+      testDate: parseDateToken(completion?.replace(/\/(\d{2})$/, "/20$1") ?? ""),
+    };
+  }
+  if (/\bsclabs\.com\b/i.test(text) && /\bCANNABINOID TEST RESULTS\b/i.test(text)) {
+    return {
+      labName: "SC Labs",
+      batchId: field(/\bBatch Number:[ \t]*([\w-]+)(?!\w)/i),
+      testDate: date(/\bCANNABINOID TEST RESULTS[ \t]*[-–:][ \t]*([^\n]+)/i),
+    };
+  }
+  if (/\buscannalytics\.com\b/i.test(text) && /\bRegulatory Compliance Testing\b/i.test(text)) {
+    return {
+      labName: "US Cannalytics",
+      productName: field(/^([^\n]+)\n[ \t]*Sample ID:/im),
+      batchId: field(/\bBatch[ \t]*#:[ \t]*([\w-]+)/i),
+      lotId: field(/\bLot ID:[ \t]*([\w-]+)/i),
+      testDate: date(/\bCompleted:[ \t]*([^\n]+)/i),
+    };
+  }
+  return null;
+}
+
 export function parseCoaText(input: string, options: ParseCoaOptions = {}): ParsedCoa {
   const today = options.today ?? new Date();
   const text = normalizeCoaText(input);
@@ -287,11 +363,12 @@ export function parseCoaText(input: string, options: ParseCoaOptions = {}): Pars
   }
 
   const profile = methodTestingProfile(text);
-  const productName = profile ? profile.productName : labeledValue(text, ["product name", "product/strain", "sample name", "item name", "product"]);
-  const strainName = labeledValue(text, ["strain name", "strain", "cultivar", "variety"]);
-  const labName = profile?.labName ?? labeledValue(text, ["testing laboratory", "laboratory", "tested by", "issued by", "lab name", "lab"]);
-  let batchId = profile ? profile.batchId : labeledValue(text, ["batch/lot", "batch number", "batch id", "batch no", "batch #", "batch"]);
-  let lotId = profile ? profile.lotId : labeledValue(text, ["lot number", "lot id", "lot no", "lot #", "lot"]);
+  const layout = profile ? null : otherLabProfile(text);
+  const productName = profile ? profile.productName : layout?.productName ?? labeledValue(text, ["product name", "product/strain", "sample name", "item name", "product"]);
+  const strainName = layout?.strainName ?? labeledValue(text, ["strain name", "strain", "cultivar", "variety"]);
+  const labName = profile?.labName ?? layout?.labName ?? labeledValue(text, ["testing laboratory", "laboratory", "tested by", "issued by", "lab name", "lab"]);
+  let batchId = profile ? profile.batchId : layout?.batchId ?? labeledValue(text, ["batch/lot", "batch number", "batch id", "batch no", "batch #", "batch"]);
+  let lotId = profile ? profile.lotId : layout?.lotId ?? labeledValue(text, ["lot number", "lot id", "lot no", "lot #", "lot"]);
   if (batchId && lotId && batchId === lotId) lotId = null;
   if (batchId && !lotId) {
     const parts = batchId.split(/\s*\/\s*/);
@@ -300,7 +377,7 @@ export function parseCoaText(input: string, options: ParseCoaOptions = {}): Pars
       lotId = cleanToken(parts[1]);
     }
   }
-  const testDate = profile ? profile.testDate : parseDateToken(labeledValue(text, [
+  const testDate = profile ? profile.testDate : layout?.testDate ?? parseDateToken(labeledValue(text, [
     "date tested",
     "test date",
     "tested date",

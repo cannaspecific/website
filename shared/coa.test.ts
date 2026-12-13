@@ -53,6 +53,76 @@ describe("THC math", () => {
 });
 
 describe("certificate parser", () => {
+  it("reads identifiers from both Green Analytics header layouts", () => {
+    for (const [header, item] of [
+      ["Green Analytics West Virginia", "Item Name: Example Flower Sample Received: 11/01/2026"],
+      ["Certificate of Analysis Green Analytics West Virginia", "Item Name Example Flower Quantity - 2 METRC Lab Test Batch Raw Plant Material"],
+    ]) {
+      const parsed = parseCoaText([
+        header,
+        "Example Operator METRC ID: SYNTHETIC123",
+        item, "HPLC-PDA Date Tested 11/03/2026 Cannabinoids",
+      ].join("\n"));
+      assert.equal(parsed.productName, "Example Flower");
+      assert.equal(parsed.labName, "Green Analytics West Virginia");
+      assert.equal(parsed.batchId, "SYNTHETIC123");
+      assert.equal(parsed.testDate, "2026-11-03");
+    }
+  });
+
+  it("reads ACS sample headers and keeps spaces in lot identifiers", () => {
+    for (const domain of ["acslab.com", "acslabcannabis.com"]) {
+      const parsed = parseCoaText([
+        "Example Flower", "Sample Matrix:", domain, "Certificate of Analysis",
+        "Batch # EXAMPLE_111 Seed to Sale # EXAMPLE_999",
+        "Batch Date: 2026-10-01 Lot ID: 0000 1111 2222 3333 Cultivation Date: 2026-09-01",
+        "Sample # EXAMPLE Completion Date: 2026-11-03 Sampling Method: Example",
+      ].join("\n"));
+      assert.deepEqual([parsed.productName, parsed.labName, parsed.batchId, parsed.lotId, parsed.testDate],
+        ["Example Flower", "ACS Laboratory", "EXAMPLE_111", "0000 1111 2222 3333", "2026-11-03"]);
+    }
+  });
+
+  it("uses the lab director's signed date on portal reports when a test date is absent", () => {
+    const parsed = parseCoaText([
+      "Certificate of Analysis",
+      "Product Name: Example Flower Batch Client # B-101 Seed to Sale # S-211",
+      "Batch Date: 10/01/2026 Lot ID: L-301",
+      "Sample MTL #: M-401 Cultivars: Example",
+      "Example Analyst - Lab Director 11/03/2026, 5:00:00 PM",
+      "Method Testing Labs",
+    ].join("\n"));
+    assert.deepEqual([parsed.productName, parsed.labName, parsed.batchId, parsed.lotId, parsed.testDate],
+      ["Example Flower", "Method Testing Laboratories", "B-101", "L-301", "2026-11-03"]);
+  });
+
+  it("reads Modern Canna batch and completion date ahead of operator columns", () => {
+    const parsed = parseCoaText([
+      "Certificate of Analysis", "11111_22222 Example Operator",
+      "Product Name: Example Flower Units Sampled: 2",
+      "Completed: 11/03/26 15:00", "ANALYSIS SUMMARY", "www.moderncanna.com",
+    ].join("\n"));
+    assert.deepEqual([parsed.productName, parsed.labName, parsed.batchId, parsed.testDate],
+      ["Example Flower", "Modern Canna", "11111_22222", "2026-11-03"]);
+  });
+
+  it("uses the cannabinoid test date on SC Labs reports and completion date on US Cannalytics reports", () => {
+    const sc = parseCoaText([
+      "CERTIFICATE OF ANALYSIS", "DATE ISSUED 11/04/2026",
+      "SAMPLE NAME: Example Flower", "Batch Number: B-101 Date Collected: 11/01/2026",
+      "sclabs.com", "CANNABINOID TEST RESULTS - 11/03/2026",
+    ].join("\n"));
+    const us = parseCoaText([
+      "Regulatory Compliance Testing", "uscannalytics.com", "Example Flower",
+      "Sample ID: EXAMPLE Received: 11/02/2026", "Strain: Example Completed: 11/03/2026",
+      "Matrix: Plant Batch#: B-101 Lic. #: EXAMPLE",
+    ].join("\n"));
+    assert.deepEqual([sc.productName, sc.labName, sc.batchId, sc.testDate],
+      ["Example Flower", "SC Labs", "B-101", "2026-11-03"]);
+    assert.deepEqual([us.productName, us.labName, us.batchId, us.testDate],
+      ["Example Flower", "US Cannalytics", "B-101", "2026-11-03"]);
+  });
+
   it("reads the Harbor sample, including a correct total and every safety panel", () => {
     const parsed = parseCoaText(COA_SAMPLES[0].text, { sourceName: "harbor", sourceKind: "sample", today: TODAY });
     assert.equal(parsedCoaSchema.safeParse(parsed).success, true);
