@@ -457,10 +457,20 @@ function readLabResults(text: string, lab: string) {
       const figures = lines[heading + 1]?.match(new RegExp(`^(${LAB_RESULT}) *% +(${LAB_RESULT}) *% +${LAB_RESULT} *%`, "i"));
       if (heading >= 0 && figures) cannabinoids[key] = percentResult(figures[key === "totalThc" ? 1 : 2]);
       if (key === "totalThc" && !cannabinoids[key]) {
+        const alignedRow = new RegExp(`^(${LAB_NUMBER})% +- +${LAB_NUMBER}%$`, "i");
+        const alignedThc = heading >= 0 ? alignedRow.exec(lines[heading + 1] ?? "")?.[1] : undefined;
+        if (alignedThc) cannabinoids[key] = percentResult(alignedThc);
         const summary = lines.findIndex((line) => /^Potency Tested Potency Summary$/i.test(line));
+        const compactHeading = lines.findIndex((line) => /^Total THC Total THC Label Claim Total Cannabinoids$/i.test(line));
+        const compactRow = new RegExp(`^(${LAB_NUMBER})% +N/A +${LAB_NUMBER}%$`, "i");
+        if (!cannabinoids[key] && summary >= 0 && compactHeading > summary && compactHeading < summary + 8) {
+          const value = lines.slice(compactHeading + 1, compactHeading + 5)
+            .map((line) => compactRow.exec(line)?.[1]).find(Boolean);
+          if (value) cannabinoids[key] = percentResult(value);
+        }
         const labels = lines.findIndex((line, index) => index > summary && index < summary + 8 && /\bTotal THC(?:\/Unit)? THC Label Claim\b/i.test(line));
         const percent = new RegExp(`(?:^|mg/unit +)(${LAB_NUMBER})% +(?![0-9.]+% +At Dry Weight)(?:[0-9,.]+ mg |N/A )`, "i");
-        if (summary >= 0 && labels > summary) {
+        if (!cannabinoids[key] && summary >= 0 && labels > summary) {
           const result = lines.slice(labels + 1, labels + 5).map((line) => percent.exec(line)?.[1]).find(Boolean);
           if (result) cannabinoids[key] = percentResult(result);
         }
