@@ -330,6 +330,21 @@ describe("certificate comparison export", () => {
 
 
 describe("Method Testing table profile", () => {
+  it("reads the reported THC percent from the compact potency summary", () => {
+    const record = libraryRecord([
+      "Method Testing Laboratories",
+      "TESTED SUMMARY",
+      "Potency Tested Potency Summary",
+      "Total THC Total THC Label Claim Total Cannabinoids",
+      "(mg/g) (mg/g) % mg/unit",
+      "81.23% N/A 90.12%",
+      "THCA 0.000001 200 20.0 200 N/A",
+    ].join("\n"), "method-compact");
+    assert.equal(record.parsed.cannabinoids.totalThc?.value, 81.23);
+    assert.equal(record.parsed.cannabinoids.totalThc?.unit, "%");
+    assert.match(trackerToCsv([record], "VA"), /"0\.8123"/);
+  });
+
   it("extracts the percent column and identifies reported non-detects", () => {
     const record = libraryRecord([
       "Method Testing Laboratories",

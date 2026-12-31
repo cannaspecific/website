@@ -61,6 +61,17 @@ function itemsToText(items: { str?: string; transform?: number[] }[]): string {
   }
   // Text fragments on one visual row can have slightly different baselines.
   // Sort each grouped row horizontally before reading adjacent cells.
-  return lines.map((parts) => parts.sort((a, b) => a.x - b.x)
-    .map((part) => part.str).join(" ").replace(/[ ]{2,}/g, " ").trim()).filter(Boolean).join("\n");
+  const ordered = lines.map((parts) => parts.sort((a, b) => a.x - b.x)
+    .filter((part) => part.str.trim()));
+  return ordered.map((parts, index) => {
+    const header = ordered[index - 1];
+    if (header?.length === 3 && parts.length === 2 &&
+      header.map((part) => part.str.trim()).join(" ") === "Total THC Total CBD Total Cannabinoids" &&
+      parts.every((part) => /^\d+(?:\.\d+)?%$/.test(part.str.trim())) &&
+      Math.abs(parts[0].x - header[0].x) <= 2 &&
+      Math.abs(parts[1].x - header[2].x) <= 2) {
+      return `${parts[0].str.trim()} - ${parts[1].str.trim()}`;
+    }
+    return parts.map((part) => part.str).join(" ").replace(/[ ]{2,}/g, " ").trim();
+  }).filter(Boolean).join("\n");
 }
