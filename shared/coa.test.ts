@@ -429,6 +429,29 @@ describe("lab-specific result columns", () => {
   });
 });
 
+describe("ACS Laboratory safety summary", () => {
+  const header = [
+    "acslab.com Completion Date: 2026-11-03",
+    "Potency Terpenes Heavy Metals Mycotoxins Pesticides",
+  ];
+
+  it("maps only the three named safety columns", () => {
+    const parsed = parseCoaText([...header, "Tested Tested Passed Failed Not Tested"].join("\n"));
+    assert.equal(parsed.safety.heavy_metals, "pass");
+    assert.equal(parsed.safety.mycotoxins, "fail");
+    assert.equal(parsed.safety.pesticides, "not_tested");
+    assert.equal(parsed.safety.microbials, null);
+    assert.equal(parsed.safety.residual_solvents, null);
+  });
+
+  it("leaves an incomplete row unknown", () => {
+    const parsed = parseCoaText([...header, "Tested Tested Passed Failed", "Passed"].join("\n"));
+    assert.equal(parsed.safety.heavy_metals, "unknown");
+    assert.equal(parsed.safety.mycotoxins, "unknown");
+    assert.equal(parsed.safety.pesticides, "unknown");
+  });
+});
+
 describe("public COA layout regressions", () => {
   it("requires the Botanacor result cells and preserves ND", () => {
     const parsed = parseCoaText([
