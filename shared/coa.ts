@@ -549,7 +549,16 @@ function readLabSafety(lines: string[], lab: string): ParsedCoa["safety"] {
     }
   }
 
-  if (lab === "Modern Canna") {
+  if (lab === "ACS Laboratory") {
+    const heading = lines.findIndex((line) => /^Potency Terpenes Heavy Metals Mycotoxins Pesticides$/i.test(line));
+    const statusRow = new RegExp(`^(?:Tested|Not Tested) +(?:Tested|Not Tested) +(${LAB_STATUS}) +(${LAB_STATUS}) +(${LAB_STATUS})$`, "i");
+    const statuses = heading >= 0 ? statusRow.exec(lines[heading + 1] ?? "") : null;
+    if (statuses) {
+      set("heavy metals", statuses[1]);
+      set("mycotoxins", statuses[2]);
+      set("pesticides", statuses[3]);
+    }
+  } else if (lab === "Modern Canna") {
     const heading = lines.findIndex((line) => /^analysis summary/i.test(line));
     const end = lines.findIndex((line, index) => index > heading && /^potency by /i.test(line));
     const pairs = new RegExp(`\\b(${LAB_PANEL}) +(${LAB_STATUS})(?= |$)`, "gi");
