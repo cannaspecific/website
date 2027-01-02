@@ -73,7 +73,8 @@ function readLibrary(): CoaLibraryRecord[] {
     const raw = sessionStorage.getItem(LIBRARY_KEY);
     const parsed = raw ? JSON.parse(raw) as unknown : [];
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(isLibraryRecord).slice(0, COA_LIBRARY_LIMIT);
+    return parsed.filter(isLibraryRecord).slice(0, COA_LIBRARY_LIMIT)
+      .map(record => ({ ...record, parsed: parsedCoaSchema.parse(record.parsed) }));
   } catch {
     return [];
   }
@@ -136,7 +137,11 @@ export default function CoaPage() {
   useEffect(() => {
     const records = coaWorkspaceRecords(workspace);
     if (!records || workspace.status === "parsing") return;
-    sessionStorage.setItem(LIBRARY_KEY, JSON.stringify(records));
+    try {
+      sessionStorage.setItem(LIBRARY_KEY, JSON.stringify(records));
+    } catch {
+      setActionError("Tab storage is full. Unsaved reports may disappear on reload.");
+    }
   }, [workspace]);
 
   async function unlock(nextToken = token) {

@@ -129,6 +129,26 @@ export const parsedCoaSchema = z.object({
   confidence: z.number().int().min(0).max(100),
   warnings: z.array(noteSchema).max(40),
   flags: z.array(noteSchema).max(20),
+}).transform(parsed => {
+  // Normalize only the decoded copy. Old PDFs are not available to reparse.
+  if (parsed.parserVersion >= 3) return parsed;
+  const c = parsed.cannabinoids;
+  for (const m of [...Object.values(c), ...parsed.terpenes.map(t => t.measure)]) {
+    if (m?.value !== 0 || !/^(?:<|N\/?D\b|N\/?T\b|B?LOQ\b|not detected)/i.test(m.raw.trim())) continue;
+    m.value = null;
+    const bound = m.raw.match(/^<\s*(\d*\.?\d+)/);
+    if (bound) m.limit = Number(bound[1]);
+  }
+  for (const key of ["thc", "cbd"] as const) {
+    const total = key === "thc" ? c.totalThc : c.totalCbd;
+    const acid = key === "thc" ? c.thca : c.cbda;
+    if (![c[key], acid, total].some(m => m?.value === null)) continue;
+    parsed.totals[key] = { reported: total?.value ?? null, computed: null, delta: null,
+      unit: total?.unit ?? null, status: "skipped" };
+    parsed.flags = parsed.flags.filter(f => f.code !== "total_" + key + "_mismatch");
+    parsed.warnings = parsed.warnings.filter(f => !f.code.startsWith("total_" + key + "_"));
+  }
+  return parsed;
 });
 
 export type ParsedCoa = z.infer<typeof parsedCoaSchema>;

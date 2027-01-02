@@ -198,6 +198,10 @@ export function registerCoaRoutes(app: Express): void {
   app.post("/api/coa/records", express.json({ limit: "256kb" }), (req, res, next) => {
     if (!requireAdmin(req, res)) return;
     if (!allowParse(req, res)) return;
+    if (!ageConfirmed(req, undefined)) {
+      res.status(400).json({ message: "Confirm you are 21 or older." });
+      return;
+    }
     const parsedBody = z.object({ parsed: parsedCoaSchema }).safeParse(req.body);
     if (!parsedBody.success) {
       res.status(400).json({ success: false, message: "That certificate could not be stored." });

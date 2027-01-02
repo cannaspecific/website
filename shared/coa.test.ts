@@ -549,3 +549,15 @@ it("keeps limits out of arithmetic and preserves a measured zero", () => {
   assert.equal(trackerToCsv([record], "VA").split("\r\n")[1].split(",")[5], '""');
   assert.match(comparisonToCsv(compareCoas([record, libraryRecord("Total THC: 2%", "two")])), /<0\.02%/);
 });
+
+it("normalizes old saved nondetects without mutating the original", () => {
+  const record = libraryRecord("Product: Example\nTotal THC: 0%\nCBD: 0%", "legacy");
+  record.parsed.parserVersion = 2;
+  record.parsed.cannabinoids.totalThc = { value: 0, raw: "<0.05%", unit: "%" };
+  const decoded = parsedCoaSchema.parse(record.parsed);
+  assert.equal(decoded.cannabinoids.totalThc?.value, null);
+  assert.equal(decoded.cannabinoids.totalThc?.limit, 0.05);
+  assert.equal(decoded.totals.thc.reported, null);
+  assert.equal(decoded.cannabinoids.cbd?.value, 0);
+  assert.equal(record.parsed.cannabinoids.totalThc?.value, 0);
+});
