@@ -91,6 +91,7 @@ export const parsedCoaSchema = z.object({
   parserVersion: z.union([z.literal(1), z.literal(2), z.literal(PARSER_VERSION)]),
   sourceName: z.string().max(180),
   sourceKind: z.enum(["pdf", "text", "sample"]),
+  reviewedScan: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   sampleData: z.boolean(),
   productName: z.string().max(180).nullable(),
   strainName: z.string().max(180).nullable(),
@@ -669,7 +670,7 @@ export function parseCoaText(input: string, options: ParseCoaOptions = {}): Pars
       sourceKind,
       sampleData,
       message: options.emptyReason === "pdf"
-        ? "No selectable text was found. Scanned PDFs are not supported in this beta. Paste the certificate text, or upload a PDF with a text layer."
+        ? "No selectable text was found. Scans need local OCR and review. Paste the certificate text, or upload a PDF with a text layer."
         : "There isn't enough text to read a certificate.",
     });
   }

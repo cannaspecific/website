@@ -36,7 +36,7 @@ export async function extractPdfText(data: Uint8Array): Promise<{ text: string; 
     if (/password/i.test(message)) {
       throw new PdfReadError("This PDF is password-protected and was not read.");
     }
-    throw new PdfReadError("This PDF could not be read. Scanned PDFs are not supported in this beta.");
+    throw new PdfReadError("This PDF could not be read. Scans need local OCR and review.");
   } finally {
     await doc?.destroy();
   }

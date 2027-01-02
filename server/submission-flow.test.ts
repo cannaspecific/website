@@ -295,6 +295,21 @@ describe("submission flow", { concurrency: 1 }, () => {
     });
     assert.equal(empty.status, 422);
     const emptyBody = await empty.json();
-    assert.match(emptyBody.message, /Scanned PDFs are not supported/);
+    assert.match(emptyBody.message, /Scans need local OCR/);
+  });
+
+  it("reads 30 synthetic PDFs before pausing and supplies a retry interval", async () => {
+    coaRateLimit.reset();
+    const headers = { "x-admin-token": "test-admin-token", "x-age-confirmed": "yes",
+      "content-type": "application/pdf" };
+    for (let n = 0; n <= 30; n++) {
+      const response = await fetch(`${base}/api/coa/parse`, {
+        method: "POST", headers, body: buildTextPdf(["Product: Example", "Batch: EX-" + n, "Total THC: 12%"]),
+      });
+      assert.equal(response.status, n === 30 ? 429 : 200);
+      if (n === 30) assert.ok(Number(response.headers.get("Retry-After")) > 0);
+      else assert.equal((await response.json()).data.cannabinoids.totalThc.value, 12);
+    }
+    coaRateLimit.reset();
   });
 });

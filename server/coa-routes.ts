@@ -13,6 +13,7 @@ const textBodySchema = z.object({
   ageConfirmed: z.literal(true, {
     errorMap: () => ({ message: "Confirm you are 21 or older before reading a certificate." }),
   }),
+  reviewedScan: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   remember: z.boolean().optional(),
 });
 
@@ -91,7 +92,10 @@ async function handleText(req: Request, res: Response) {
     sourceKind: "text",
     emptyReason: "text",
   });
-  const stored = await rememberParsed(parsed, parsedBody.data.remember === true, parsedBody.data.text);
+  const { reviewedScan, text } = parsedBody.data;
+  if (reviewedScan) parsed.reviewedScan = reviewedScan;
+  const stored = await rememberParsed(parsed, parsedBody.data.remember === true,
+    reviewedScan ? JSON.stringify([reviewedScan, text]) : text);
   res.json({ success: true, data: parsed, ...stored });
 }
 
@@ -133,7 +137,7 @@ async function handlePdf(req: Request, res: Response) {
   } catch (error) {
     const message = error instanceof PdfReadError
       ? error.message
-      : "This PDF could not be read. Scanned PDFs are not supported in this beta.";
+      : "This PDF could not be read. Scans need local OCR and review.";
     res.status(422).json({ success: false, message });
   }
 }

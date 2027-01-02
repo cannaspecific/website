@@ -102,6 +102,8 @@ export default function CoaPage() {
   const [workspace, dispatch] = useReducer(coaWorkspaceReducer, initialCoaWorkspace);
   const workspaceRef = useRef(workspace);
   workspaceRef.current = workspace;
+  const [pending, setPending] = useState<File[]>([]);
+  const [scan, setScan] = useState<{ digest: string; text: string } | null>(null);
   const [paste, setPaste] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   const [focusedId, setFocusedId] = useState<string | null>(null);
@@ -192,7 +194,7 @@ export default function CoaPage() {
     }
   }
 
-  async function readText(text: string, sourceName: string) {
+  async function readText(text: string, sourceName: string, reviewedScan?: string) {
     if (!age) return;
     if (coaWorkspaceReducer(workspaceRef.current, { type: "parse" }) === workspaceRef.current) return;
     setActionError(null);
@@ -204,7 +206,7 @@ export default function CoaPage() {
           "content-type": "application/json",
           "x-admin-token": token,
         },
-        body: JSON.stringify({ text, sourceName, ageConfirmed: true, remember: true }),
+        body: JSON.stringify({ text, sourceName, reviewedScan, ageConfirmed: true, remember: true }),
       });
       const body = await response.json().catch(() => null);
       if (!response.ok || !body?.data) {
@@ -237,6 +239,7 @@ export default function CoaPage() {
 
   async function readFile(file: File) {
     if (!age) return "Couldn't read: Confirm you are 21 or older.";
+    if (file.size > 8 * 1024 * 1024) return "Could not read: File exceeds 8 MB.";
     if (file.type && file.type !== "application/pdf") {
       setActionError("Upload a PDF, or paste the certificate text.");
       return "Couldn't read: Upload a PDF.";
@@ -255,6 +258,12 @@ export default function CoaPage() {
         },
         body: await file.arrayBuffer(),
       });
+      if (response.status === 429) {
+        const seconds = Number(response.headers.get("Retry-After")) || 600;
+        const message = "Paused. Retry in " + Math.ceil(seconds / 60) + " min.";
+        send({ type: "parseFailure", message });
+        return message;
+      }
       const body = await response.json().catch(() => null);
       if (!response.ok || !body?.data) {
         send({ type: "parseFailure", message: body?.message || "The PDF could not be read." });
@@ -291,6 +300,7 @@ export default function CoaPage() {
       setActionError(`Choose up to 30 PDFs per batch.`);
       return;
     }
+    setPending([]);
     uploadingRef.current = true;
     setUploading(true);
     setUploads(files.map((file) => ({ name: file.name, status: "Queued" })));
@@ -299,7 +309,12 @@ export default function CoaPage() {
     try {
       for (let index = 0; index < files.length; index += 1) {
         update(index, "Reading?");
-        update(index, await readFile(files[index]));
+        const status = await readFile(files[index]);
+        update(index, status);
+        if (status.startsWith("Paused.")) {
+          setPending(files.slice(index));
+          break;
+        }
       }
     } finally {
       uploadingRef.current = false;
@@ -425,6 +440,31 @@ export default function CoaPage() {
           </form>
         )}
 
+        {open && age && pending.length > 0 && <button type="button" disabled={uploading}
+          className="block underline" onClick={() => void readBatch(pending)}>Resume {pending.length} remaining files</button>}
+        {open && age && <details className="my-4">
+          <summary>Review a local scan (.ocr.json)</summary>
+          <p>Check every row against the original PDF. Correct spacing, units and columns before saving.</p>
+          <input type="file" accept=".json" aria-label="Local scan output" onChange={async event => {
+            const file = event.target.files?.[0];
+            setScan(null);
+            if (!file) return;
+            try {
+              if (file.size > 8000000) throw new Error();
+              const report = JSON.parse(await file.text());
+              if (!/^[a-f0-9]{64}$/.test(report.sha256) || report.review !== "required") throw new Error();
+              const text = report.pages.map((page: { cells: { text: string }[] }, i: number) =>
+                "Page " + (i + 1) + "\n" + page.cells.map(cell => cell.text).join("\n")).join("\n");
+              setScan({ digest: report.sha256, text });
+            } catch { setActionError("Choose a valid local OCR report under 8 MB."); }
+          }} />
+          {scan && <>
+            <textarea className="block w-full" rows={12} aria-label="Correct scanned text" value={scan.text}
+              onChange={e => setScan({ ...scan, text: e.target.value })} />
+            <button type="button" disabled={busy || uploading || !scan.text.trim()}
+              onClick={() => void readText(scan.text, "Reviewed scan", scan.digest)}>I checked the PDF. Read and save corrected text</button>
+          </>}
+        </details>}
         {open && <button type="button" className="underline" disabled={!age || exporting}
           onClick={exportLibrary}>{exporting ? "Preparing export..." : "Export all saved reports (JSON)"}</button>}
         {open && (
@@ -635,7 +675,7 @@ function Workspace(props: {
         <section className="rounded-2xl border border-[#ddd4c4] bg-[#f7f4ec] p-5 md:p-6">
           <h2 className="font-heading text-2xl">Add a certificate</h2>
           <p className="mt-2 text-sm leading-relaxed text-[#24312c]">
-            The PDF is sent to the server, which reads its text layer and does not keep the file. A scan without selectable text will not work.
+            The PDF is sent to the server, which reads its text layer and does not keep the file. For scans, use local OCR and review the text above.
           </p>
           <label className="mt-5 block rounded-xl border border-dashed border-[#0f4d3a] p-4 text-sm font-semibold"
             onDragOver={(event) => event.preventDefault()}

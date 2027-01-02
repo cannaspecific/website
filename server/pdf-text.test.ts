@@ -19,7 +19,7 @@ describe("pdf text layer", () => {
     const empty = await extractPdfText(new Uint8Array(buildEmptyPdf()));
     assert.equal(empty.text.trim(), "");
     const scanned = parseCoaText(empty.text, { emptyReason: "pdf", sourceKind: "pdf", sourceName: "scan.pdf" });
-    assert.match(scanned.warnings[0]?.message ?? "", /Scanned PDFs are not supported/);
+    assert.match(scanned.warnings[0]?.message ?? "", /Scans need local OCR/);
   });
 
   it("reads a multi-line sample certificate from a generated PDF", async () => {

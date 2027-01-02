@@ -248,7 +248,7 @@ describe("certificate parser", () => {
     const scanned = parseCoaText("   ", { emptyReason: "pdf", sourceName: "scan.pdf", sourceKind: "pdf" });
     assert.equal(scanned.confidence, 0);
     assert.equal(scanned.productName, null);
-    assert.match(scanned.warnings[0]?.message ?? "", /Scanned PDFs are not supported/);
+    assert.match(scanned.warnings[0]?.message ?? "", /Scans need local OCR/);
     const pasted = parseCoaText("hello", { emptyReason: "text" });
     assert.match(pasted.warnings[0]?.message ?? "", /enough text/);
     assert.equal(pasted.flags.length, 0);
