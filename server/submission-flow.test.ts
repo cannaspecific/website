@@ -226,6 +226,23 @@ describe("submission flow", { concurrency: 1 }, () => {
     assert.equal(parsed.body.db, true);
     assert.ok(parsed.body.saved?.id);
 
+    const retry = await post("/api/coa/parse", {
+      text: COA_SAMPLES[0].text, sourceName: "test-renamed.txt", ageConfirmed: true, remember: true,
+    }, { "x-admin-token": "test-admin-token" });
+    assert.equal(retry.body.saved.id, parsed.body.saved.id);
+    const headers = { "x-admin-token": "test-admin-token" };
+    const sql = getSql();
+    await sql`INSERT INTO coa_records (label, source_name, parsed)
+      SELECT 'Test page', 'test-page.txt', parsed FROM coa_records CROSS JOIN generate_series(1, 50)
+      WHERE id = ${parsed.body.saved.id}`;
+    const first = await (await fetch(`${base}/api/coa/records`, { headers })).json();
+    assert.equal(first.data.length, 50);
+    assert.ok(first.next);
+    const second = await (await fetch(`${base}/api/coa/records?cursor=${encodeURIComponent(first.next)}`, { headers })).json();
+    assert.equal(second.next, null);
+    assert.equal(second.data.length, 1);
+    assert.equal(new Set([...first.data, ...second.data].map(row => row.id)).size, 51);
+    await sql`DELETE FROM coa_records WHERE source_name = 'test-page.txt'`;
     const listed = await fetch(`${base}/api/coa/records`, {
       headers: { "x-admin-token": "test-admin-token" },
     });

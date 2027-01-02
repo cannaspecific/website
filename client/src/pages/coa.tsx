@@ -164,8 +164,32 @@ export default function CoaPage() {
   function addRecord(record: CoaLibraryRecord) {
     setActionError(null);
     setFocusedId(record.id);
-    setSelected((current) => current.includes(record.id) || current.length >= 4 ? current : [...current, record.id]);
+    setSelected((current) => current.includes(record.id) || current.length >= 4 || current.includes(record.id) ? current : [...current, record.id]);
     send({ type: "add", record });
+  }
+
+  const [exporting, setExporting] = useState(false);
+  async function exportLibrary() {
+    setExporting(true);
+    setActionError(null);
+    try {
+      const rows: CoaLibraryRecord[] = [];
+      let cursor = "";
+      do {
+        const response = await fetch("/api/coa/records" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""),
+          { headers: { "x-admin-token": token } });
+        if (!response.ok) throw new Error();
+        const page = await response.json();
+        if (!page.db || page.skipped || !Array.isArray(page.data) || !page.data.every(isLibraryRecord)) throw new Error();
+        rows.push(...page.data);
+        cursor = page.next;
+      } while (cursor);
+      download("coa-library.json", JSON.stringify(rows), "application/json");
+    } catch {
+      setActionError("Could not export every saved record. No partial file was downloaded.");
+    } finally {
+      setExporting(false);
+    }
   }
 
   async function readText(text: string, sourceName: string) {
@@ -198,12 +222,12 @@ export default function CoaPage() {
         return "Couldn't read: " + unreadable.message;
       }
       const record: CoaLibraryRecord = {
-        id: crypto.randomUUID(),
+        id: body.saved?.id ?? crypto.randomUUID(),
         serverId: body.saved?.id ?? null,
         parsed: parsed.data,
       };
       setFocusedId(record.id);
-      setSelected((current) => current.length >= 4 ? current : [...current, record.id]);
+      setSelected((current) => current.length >= 4 || current.includes(record.id) ? current : [...current, record.id]);
       send({ type: "parseSuccess", record });
       if (body.message) setActionError(body.message);
     } catch {
@@ -247,14 +271,14 @@ export default function CoaPage() {
         return "Couldn't read: " + unreadable.message;
       }
       const record: CoaLibraryRecord = {
-        id: crypto.randomUUID(),
+        id: body.saved?.id ?? crypto.randomUUID(),
         serverId: body.saved?.id ?? null,
         parsed: parsed.data,
       };
       send({ type: "parseSuccess", record });
       if (body.message) setActionError(body.message);
       const missing = missingFields(parsed.data);
-      return missing.length ? `Partially read: ${missing.join(", ")}` : "Read OK";
+      return (missing.length ? `Partially read: ${missing.join(", ")}` : "Read OK") + (record.serverId ? " - Saved" : " - Not saved");
     } catch {
       send({ type: "parseFailure", message: "Could not reach the server." });
       return "Couldn't read: Could not reach the server.";
@@ -401,6 +425,8 @@ export default function CoaPage() {
           </form>
         )}
 
+        {open && <button type="button" className="underline" disabled={!age || exporting}
+          onClick={exportLibrary}>{exporting ? "Preparing export..." : "Export all saved reports (JSON)"}</button>}
         {open && (
           <Workspace
             workspace={workspace}
@@ -516,7 +542,7 @@ function Workspace(props: {
       (a.values[sort.column] ?? "").localeCompare(b.values[sort.column] ?? "", undefined, { numeric: true });
   });
   const finished = props.uploads.filter(({ status }) => status !== "Queued" && status !== "Reading?").length;
-  const readCount = props.uploads.filter(({ status }) => status === "Read OK" || status.startsWith("Partially read")).length;
+  const readCount = props.uploads.filter(({ status }) => status.startsWith("Read OK") || status.startsWith("Partially read")).length;
   return (
     <div className="mt-8 space-y-8">
       {workspace.notice && (
@@ -587,6 +613,7 @@ function Workspace(props: {
                     </tr>
                     {props.focused?.id === record.id && (
                       <tr><td colSpan={11} className="p-3">
+                        <p>{record.serverId ? "Saved" : "Not saved"}</p>
                         <Detail parsed={record.parsed} />
                         <details className="mt-3">
                           <summary className="cursor-pointer text-sm underline">This looks wrong</summary>
