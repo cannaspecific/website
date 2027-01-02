@@ -13,6 +13,7 @@ const textBodySchema = z.object({
   ageConfirmed: z.literal(true, {
     errorMap: () => ({ message: "Confirm you are 21 or older before reading a certificate." }),
   }),
+  reviewedScan: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   remember: z.boolean().optional(),
 });
 
@@ -53,11 +54,11 @@ function ageConfirmed(req: Request, bodyFlag: boolean | undefined): boolean {
   return req.get("x-age-confirmed")?.trim().toLowerCase() === "yes";
 }
 
-async function rememberParsed(parsed: ParsedCoa, remember: boolean) {
+async function rememberParsed(parsed: ParsedCoa, remember: boolean, source: string | Buffer) {
   if (!remember) return { saved: null, db: isCoaStoreReady(), message: null as string | null };
   if (!isCoaStoreReady()) return { saved: null, db: false, message: DB_OFF };
   try {
-    const record = await insertCoaRecord(parsed);
+    const record = await insertCoaRecord(parsed, source);
     return { saved: { id: record.id }, db: true, message: null };
   } catch (error) {
     console.error("Failed to store parsed certificate.", error);
@@ -91,7 +92,10 @@ async function handleText(req: Request, res: Response) {
     sourceKind: "text",
     emptyReason: "text",
   });
-  const stored = await rememberParsed(parsed, parsedBody.data.remember === true);
+  const { reviewedScan, text } = parsedBody.data;
+  if (reviewedScan) parsed.reviewedScan = reviewedScan;
+  const stored = await rememberParsed(parsed, parsedBody.data.remember === true,
+    reviewedScan ? JSON.stringify([reviewedScan, text]) : text);
   res.json({ success: true, data: parsed, ...stored });
 }
 
@@ -128,12 +132,12 @@ async function handlePdf(req: Request, res: Response) {
       ].slice(0, 40);
     }
     const remember = req.query.remember === "1" || req.query.remember === "true";
-    const stored = await rememberParsed(parsed, remember);
+    const stored = await rememberParsed(parsed, remember, body);
     res.json({ success: true, data: parsed, pages: extracted.pages, ...stored });
   } catch (error) {
     const message = error instanceof PdfReadError
       ? error.message
-      : "This PDF could not be read. Scanned PDFs are not supported in this beta.";
+      : "This PDF could not be read. Scans need local OCR and review.";
     res.status(422).json({ success: false, message });
   }
 }
@@ -176,10 +180,17 @@ export function registerCoaRoutes(app: Express): void {
       res.json({ success: true, db: false, data: [], message: DB_OFF });
       return;
     }
-    listCoaRecords()
-      .then((data) => {
+    const cursor = req.query.cursor;
+    if (cursor !== undefined && (typeof cursor !== "string" ||
+      !/^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}[|][a-zA-Z0-9-]{1,80}$/.test(cursor) ||
+      !Number.isFinite(Date.parse(cursor.split("|")[0])))) {
+      res.status(400).json({ message: "Invalid page cursor." });
+      return;
+    }
+    listCoaRecords(cursor)
+      .then((page) => {
         res.set("Cache-Control", "no-store");
-        res.json({ success: true, db: true, data, message: null });
+        res.json({ success: true, db: true, ...page, message: null });
       })
       .catch(next);
   });
@@ -187,6 +198,10 @@ export function registerCoaRoutes(app: Express): void {
   app.post("/api/coa/records", express.json({ limit: "256kb" }), (req, res, next) => {
     if (!requireAdmin(req, res)) return;
     if (!allowParse(req, res)) return;
+    if (!ageConfirmed(req, undefined)) {
+      res.status(400).json({ message: "Confirm you are 21 or older." });
+      return;
+    }
     const parsedBody = z.object({ parsed: parsedCoaSchema }).safeParse(req.body);
     if (!parsedBody.success) {
       res.status(400).json({ success: false, message: "That certificate could not be stored." });
