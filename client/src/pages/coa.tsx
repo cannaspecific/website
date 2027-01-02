@@ -491,7 +491,7 @@ function Workspace(props: {
       const report = key === "thc" ? parsed.cannabinoids.totalThc : parsed.cannabinoids.totalCbd;
       return report ? formatMeasure(report) : check.computed == null ? "?" : `${check.computed} ${check.unit ?? ""} (calculated)`;
     };
-    const topTerpenes = [...parsed.terpenes].sort((a, b) =>
+    const topTerpenes = parsed.terpenes.filter(({ measure }) => measure.value !== null && (measure.unit === "%" || measure.unit === "mg/g")).sort((a, b) =>
       terpeneAmount(b.measure) - terpeneAmount(a.measure)).slice(0, 3).map(({ name }) => name).join(", ");
     const missing = missingFields(parsed);
     return {

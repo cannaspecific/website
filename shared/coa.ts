@@ -9,12 +9,13 @@ export const DECARB_FACTOR = 0.877;
 /** A test date older than this many days is flagged. It is not a legal hold time. */
 export const STALE_AFTER_DAYS = 365;
 
-export const PARSER_VERSION = 2;
+export const PARSER_VERSION = 3;
 
 const unitSchema = z.enum(["%", "mg/g", "mg/ml", "mg/unit", "unknown"]);
 
 export const measureSchema = z.object({
-  value: z.number().finite(),
+  value: z.number().finite().nullable(),
+  limit: z.number().finite().optional(),
   unit: unitSchema,
   raw: z.string().max(40),
 });
@@ -87,7 +88,7 @@ const noteSchema = z.object({
 export type CoaNote = z.infer<typeof noteSchema>;
 
 export const parsedCoaSchema = z.object({
-  parserVersion: z.union([z.literal(1), z.literal(PARSER_VERSION)]),
+  parserVersion: z.union([z.literal(1), z.literal(2), z.literal(PARSER_VERSION)]),
   sourceName: z.string().max(180),
   sourceKind: z.enum(["pdf", "text", "sample"]),
   sampleData: z.boolean(),
@@ -202,6 +203,7 @@ export function normalizeCoaText(input: string): string {
 export function formatMeasure(measure: Measure | null): string {
   if (!measure) return "—";
   if (/^(?:N\/?D|< *(?:LOQ|LOD|MRL))$/i.test(measure.raw)) return measure.raw.toUpperCase();
+  if (measure.value === null) return measure.raw;
   const text = roundTo(measure.value, 3).toString();
   if (measure.unit === "unknown") return text;
   return `${text} ${measure.unit}`;
@@ -351,7 +353,7 @@ const LAB_CANNABINOIDS: Record<CannabinoidKey, string> = {
 
 function percentResult(raw: string): Measure {
   const value = Number(raw.replace(/,/g, ""));
-  return { value: Number.isFinite(value) ? value : 0, unit: "%", raw: Number.isFinite(value) ? raw + "%" : raw };
+  return { value: Number.isFinite(value) ? value : null, unit: "%", raw: Number.isFinite(value) ? raw + "%" : raw };
 }
 
 function readLabResults(text: string, lab: string) {
@@ -518,7 +520,7 @@ function readLabResults(text: string, lab: string) {
   }
   return {
     cannabinoids,
-    terpenes: terpenes.sort((a, b) => b.measure.value - a.measure.value).slice(0, 20),
+    terpenes: terpenes.sort((a, b) => (b.measure.value ?? -1) - (a.measure.value ?? -1)).slice(0, 20),
     safety: readLabSafety(lines, lab),
   };
 }
@@ -913,6 +915,10 @@ function checkTotal(
   acidName: string,
   warnings: CoaNote[],
 ): TotalCheck {
+  if (reported?.value === null || neutral?.value === null || acid?.value === null) {
+    return { reported: reported?.value ?? null, computed: null, delta: null,
+      unit: reported?.unit ?? null, status: "skipped" };
+  }
   if (!reported && !neutral && !acid) {
     return { reported: null, computed: null, delta: null, unit: null, status: "skipped" };
   }
@@ -934,7 +940,7 @@ function checkTotal(
       }
     }
     return {
-      reported: reported ? roundTo(reported.value, 3) : null,
+      reported: reported ? roundTo(reported.value!, 3) : null,
       computed: calculated?.value ?? null,
       delta: null,
       unit: reported?.unit ?? calculated?.unit ?? null,
@@ -949,14 +955,14 @@ function checkTotal(
       message: `Total ${neutralName} uses ${reported.unit}, which could not be compared with ${neutralName} and ${acidName}.`,
     });
     return {
-      reported: roundTo(reported.value, 3),
+      reported: roundTo(reported.value!, 3),
       computed: null,
       delta: null,
       unit: reported.unit,
       status: "skipped",
     };
   }
-  const reportedValue = roundTo(reported.value, 3);
+  const reportedValue = roundTo(reported.value!, 3);
   const delta = roundTo(reportedValue - computed.value, 3);
   return {
     reported: reportedValue,
@@ -975,8 +981,9 @@ function computedFrom(neutral: Measure, acid: Measure, unit: MeasureUnit): { val
 }
 
 function asUnit(measure: Measure, unit: MeasureUnit): number | null {
+  if (measure.value === null || measure.unit === "unknown") return null;
   if (measure.unit === unit) return measure.value;
-  if (measure.unit === "unknown" || unit === "unknown") return measure.value;
+  if (unit === "unknown") return null;
   if (measure.unit === "%" && unit === "mg/g") return measure.value * 10;
   if (measure.unit === "mg/g" && unit === "%") return measure.value / 10;
   return null;
@@ -1066,16 +1073,15 @@ function readWindow(text: string, index: number): string {
   if (!/\d|ND|LOQ|not detected/i.test(chunk) && lines[1]) chunk = `${chunk} ${lines[1]}`;
   const capped = chunk.slice(0, 90);
   const stop = capped.search(ANALYTE_STOP);
-  if (stop > 0) return capped.slice(0, stop);
+  if (stop >= 0) return capped.slice(0, stop);
   return capped.slice(0, 48);
 }
 
 function pickMeasure(window: string): Measure | null {
   const trimmed = window.trim();
   if (!trimmed) return null;
-  if (/^(?:<\s*)?(?:ND|N\/D|NT|not detected|<\s*LOQ|LOQ|BLOQ)\b/i.test(trimmed) && !/\d/.test(trimmed)) {
-    return { value: 0, unit: "unknown", raw: "ND" };
-  }
+  const qualifier = trimmed.match(/^[\s:=-]*(N\/?D|N\/?T|not detected|not tested|below LOQ|<?\s*(?:LOQ|LOD|MRL)|BLOQ)\b\s*(%|mg\/g|mg\/ml|mg\/unit)?/i);
+  if (qualifier) return { value: null, unit: normalizeUnit(qualifier[2]), raw: qualifier[1].trim() };
   const found: { value: number; unit: MeasureUnit; raw: string; index: number }[] = [];
   const re = /(\d{1,5}(?:,\d{3})*(?:\.\d+)?|\.\d+)\s*(%|mg\/g|mg\/ml|mg\/unit)?/gi;
   let match: RegExpExecArray | null;
@@ -1091,7 +1097,6 @@ function pickMeasure(window: string): Measure | null {
     });
   }
   if (found.length === 0) {
-    if (/\b(ND|not detected|<LOQ|BLOQ)\b/i.test(trimmed)) return { value: 0, unit: "unknown", raw: "ND" };
     return null;
   }
   const percent = found.find((item) => item.unit === "%");
@@ -1100,7 +1105,7 @@ function pickMeasure(window: string): Measure | null {
     ?? (found.length >= 2 && found.every((item) => item.unit === "unknown") ? found[found.length - 1] : found[0]);
   const prefix = trimmed.slice(0, chosen.index);
   if (/<\s*$/.test(prefix)) {
-    return { value: 0, unit: chosen.unit, raw: `<${chosen.raw}`.slice(0, 40) };
+    return { value: null, limit: chosen.value, unit: chosen.unit, raw: `<${chosen.raw}`.slice(0, 40) };
   }
   return { value: chosen.value, unit: chosen.unit, raw: chosen.raw };
 }
@@ -1174,7 +1179,7 @@ function panelWindow(text: string, index: number): string {
   if (!/\b(pass|fail|nd|not)\b/i.test(chunk) && lines[1]) chunk = `${chunk} ${lines[1]}`;
   const capped = chunk.slice(0, 120);
   const stop = capped.search(PANEL_STOP);
-  if (stop > 0) return capped.slice(0, stop);
+  if (stop >= 0) return capped.slice(0, stop);
   return capped;
 }
 
@@ -1182,7 +1187,8 @@ function readSafety(window: string): SafetyStatus | null {
   const text = window.toLowerCase();
   if (/\bnot\s+tested\b|\bnot\s+analyzed\b|\bn\/t\b|\bnt\b/.test(text)) return "not_tested";
   if (/\bfail(?:ed)?\b|\babove\s+action\b|\bexceeds?\b|\bout\s+of\s+spec\b/.test(text)) return "fail";
-  if (/\bpass(?:ed)?\b|\bwithin\s+limits\b|\bacceptable\b|\bnot\s+detected\b|\bbelow\s+loq\b|\bnone\s+detected\b|\bnd\b/.test(text)) {
+  if (/\b(?:not|did not|does not)\s+pass(?:ed)?\b/.test(text)) return null;
+  if (/\bpass(?:ed)?\b|\bwithin\s+limits\b|\bacceptable\b/.test(text)) {
     return "pass";
   }
   return null;
@@ -1197,16 +1203,16 @@ function escapeRegExp(value: string): string {
 }
 
 export function toMgPerG(measure: Measure): number | null {
+  if (measure.value === null || measure.unit === "unknown") return null;
   if (measure.unit === "mg/g") return measure.value;
   if (measure.unit === "%") return measure.value * 10;
-  if (measure.unit === "unknown") return measure.value;
   return null;
 }
 
 export function toPercent(measure: Measure): number | null {
+  if (measure.value === null || measure.unit === "unknown") return null;
   if (measure.unit === "%") return measure.value;
   if (measure.unit === "mg/g") return measure.value / 10;
-  if (measure.unit === "unknown") return measure.value;
   return null;
 }
 

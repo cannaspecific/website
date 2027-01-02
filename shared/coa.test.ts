@@ -207,7 +207,7 @@ describe("certificate parser", () => {
     assert.equal(parsed.cannabinoids.totalThc?.value, 16.99);
     assert.equal(parsed.cannabinoids.cbd?.raw, "ND");
     assert.equal(parsed.cannabinoids.cbda?.value, 0.4);
-    assert.equal(parsed.cannabinoids.cbn?.value, 0);
+    assert.equal(parsed.cannabinoids.cbn?.value, null);
     assert.equal(parsed.cannabinoids.cbc?.value, 0.08);
     assert.equal(parsed.totals.thc.status, "ok");
     assert.equal(parsed.terpenes.find((item) => item.name === "beta-Myrcene")?.measure.value, 4.2);
@@ -369,7 +369,7 @@ describe("Method Testing table profile", () => {
     assert.equal(record.parsed.cannabinoids.thc?.value, 1.01);
     assert.equal(record.parsed.cannabinoids.cbd?.raw, "ND");
     assert.equal(record.parsed.totals.thc.computed, 16.796);
-    assert.equal(record.parsed.totals.cbd.computed, 0);
+    assert.equal(record.parsed.totals.cbd.computed, null);
     assert.equal(record.parsed.terpenes[0]?.measure.value, 0.17);
     const csv = trackerToCsv([record], "VA");
     assert.match(csv, /^"Strains","By:","Ind\/Sat","Batch #","Form","THC %"/);
@@ -528,4 +528,24 @@ describe("public COA layout regressions", () => {
     assert.equal(parsed.terpenes[0]?.measure.value, 0.014);
     assert.equal(parsed.safety.pesticides, "pass");
   });
+});
+
+it("requires a panel verdict and isolates neighboring results", () => {
+  for (const token of ["ND", "not detected", "below LOQ", "did not pass", "<LOQ"]) {
+    const result = parseCoaText("Lab Report\nTotal THC 12%\nPesticides: " + token + "\nHeavy Metals: Passed");
+    assert.equal(result.safety.pesticides, "unknown", token);
+    assert.equal(result.safety.heavy_metals, "pass");
+  }
+});
+
+it("keeps limits out of arithmetic and preserves a measured zero", () => {
+  const record = libraryRecord("Sample: Example\nTotal THC: <0.02%\nTHCA: ND\nCBD: 0%\nCBN: <LOQ", "limit");
+  const parsed = parsedCoaSchema.parse(record.parsed);
+  assert.equal(parsed.cannabinoids.totalThc?.limit, 0.02);
+  assert.equal(parsed.cannabinoids.totalThc?.value, null);
+  assert.equal(parsed.cannabinoids.cbd?.value, 0);
+  assert.equal(parsed.cannabinoids.cbn?.raw, "<LOQ");
+  assert.equal(parsed.totals.thc.computed, null);
+  assert.equal(trackerToCsv([record], "VA").split("\r\n")[1].split(",")[5], '""');
+  assert.match(comparisonToCsv(compareCoas([record, libraryRecord("Total THC: 2%", "two")])), /<0\.02%/);
 });
